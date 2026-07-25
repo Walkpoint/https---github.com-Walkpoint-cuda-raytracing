@@ -8,6 +8,7 @@
 #include "camera.cuh"
 #include "sphere.cuh"
 #include "collection.cuh"
+#include "material.cuh"
 
 const int width = 800, height = 600;
 
@@ -70,10 +71,7 @@ __global__ void render(vec3 *image, size_t pitch, Camera cam, Collection scene)
             }
             if (hitIdx >= 0)
             {
-                vec3 scatterDir = random_cosine_direction(closestRec.normal, seed);
-
-                r = Ray(closestRec.point + closestRec.normal * 0.001f, scatterDir);
-                attenuation = attenuation * closestRec.albedo;
+                r = scatter(r, closestRec, attenuation, seed);
             }
             else
             {
@@ -99,12 +97,16 @@ int main()
         width, height);
     cam.samples = 200;
 
+    Material Mat1{LAMBERTIAN, {0.8f, 0.8f, 0.0f}};
+    Material Mat2{LAMBERTIAN, {0.8f, 0.2f, 0.2f}};
+    Material Mat3{LAMBERTIAN, {0.2f, 0.8f, 0.2f}};
+    Material Mat4{LAMBERTIAN, {0.2f, 0.2f, 0.8f}};
+
     Sphere h_spheres[] = {
-        // 地面大球 (黄色)
-        {point3{0.0f, -100.5f, -1.0f}, 100.0f, {0.8f, 0.8f, 0.0f}},
-        {point3{2.5f, 0.0f, -1.1f}, 0.5f, {0.8f, 0.2f, 0.2f}},   // 左 红色
-        {point3{2.5f, 0.0f,  0.0f}, 0.5f, {0.2f, 0.8f, 0.2f}},   // 中 绿色
-        {point3{2.5f, 0.0f,  1.1f}, 0.5f, {0.2f, 0.2f, 0.8f}},   // 右 蓝色
+        {point3{0.0f, -100.5f, -1.0f}, 100.0f, Mat1}, // ground
+        {point3{2.5f, 0.0f, -1.1f}, 0.5f, Mat2}, // 左 红色
+        {point3{2.5f, 0.0f, 0.0f}, 0.5f, Mat3},  // 中 绿色
+        {point3{2.5f, 0.0f, 1.1f}, 0.5f, Mat4},  // 右 蓝色
     };
     int sphereCount = 4;
 

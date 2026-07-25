@@ -4,12 +4,13 @@
 #include "vec3.cuh"
 #include "ray.cuh"
 #include "hitrecord.cuh"
+#include "material.cuh"
 
 struct Sphere
 {
     point3 center;
     float radius;
-    color albedo;
+    Material mat;
 
     __device__ bool hit(const Ray &r, float tMin, float tMax, HitRecord &rec) const
     {
@@ -34,7 +35,7 @@ struct Sphere
         rec.t = t;
         rec.point = r.at(t);
         rec.normal = (rec.point - center) / radius;
-        rec.albedo = albedo;
+        rec.hitMat = &mat;
         return true;
     }
 };
