@@ -34,6 +34,7 @@ struct Sphere
         rec.t = t;
         rec.point = r.at(t);
         rec.normal = (rec.point - center) / radius;
+        rec.albedo = albedo;
         return true;
     }
 };

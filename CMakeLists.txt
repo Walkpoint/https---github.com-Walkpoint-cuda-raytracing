@@ -15,6 +15,7 @@ add_executable(RTWC
     src/camera.cuh
     src/sphere.cuh
     src/hitrecord.cuh
+    src/collection.cuh
 )
 
 

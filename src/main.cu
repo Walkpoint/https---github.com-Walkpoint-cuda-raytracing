@@ -7,10 +7,9 @@
 #include "random.cuh"
 #include "camera.cuh"
 #include "sphere.cuh"
+#include "collection.cuh"
 
 const int width = 800, height = 600;
-
-__constant__ Sphere d_sphere;
 
 vec3 *d_image;
 vec3 *h_image;
@@ -35,7 +34,7 @@ void write_file(std::ofstream &outfile, vec3 *image, int w, int h, Camera cam)
     std::cout << "Done.     \n";
 }
 
-__global__ void render(vec3 *image, size_t pitch, Camera cam)
+__global__ void render(vec3 *image, size_t pitch, Camera cam, Collection scene)
 {
     int x = blockDim.x * blockIdx.x + threadIdx.x;
     int y = blockDim.y * blockIdx.y + threadIdx.y;
@@ -52,22 +51,29 @@ __global__ void render(vec3 *image, size_t pitch, Camera cam)
         float v = float(y) + random_float(seed);
 
         Ray r = cam.getRay(float(u), float(v));
-        HitRecord rec;
 
         color attenuation = {1, 1, 1};
         for (int i = 0; i < cam.maxDepth; i++)
         {
-            if (d_sphere.hit(r, 0.001f, 1e30f, rec))
+            HitRecord closestRec;
+            closestRec.t = 1e30f;
+            int hitIdx = -1;
+            for (int k = 0; k < scene.sphereCount; k++)
             {
-                vec3 scatterDir = rec.normal + random_unit_vector(seed);
+                HitRecord tmpRec;
+                Sphere &s = scene.spheres[k];
+                if (s.hit(r, 0.001f, closestRec.t, tmpRec))
+                {
+                    closestRec = tmpRec;
+                    hitIdx = k;
+                }
+            }
+            if (hitIdx >= 0)
+            {
+                vec3 scatterDir = random_cosine_direction(closestRec.normal, seed);
 
-                if (scatterDir.x() < 1e-8f && scatterDir.x() > -1e-8f &&
-                    scatterDir.y() < 1e-8f && scatterDir.y() > -1e-8f &&
-                    scatterDir.z() < 1e-8f && scatterDir.z() > -1e-8f)
-                    scatterDir = rec.normal;
-
-                r = Ray(rec.point + rec.normal * 0.001f, scatterDir);
-                attenuation = attenuation * d_sphere.albedo;
+                r = Ray(closestRec.point + closestRec.normal * 0.001f, scatterDir);
+                attenuation = attenuation * closestRec.albedo;
             }
             else
             {
@@ -91,16 +97,30 @@ int main()
         vec3{0.0f, 1.0f, 0.0f},
         60.0f, 1.0f,
         width, height);
-    cam.samples = 50;
+    cam.samples = 200;
 
-    Sphere sphere = {point3{2.0f, 0.0f, 0.0f}, 0.5f, {0.5, 0.5, 0.5}};
-    cudaMemcpyToSymbol(d_sphere, &sphere, sizeof(Sphere));
+    Sphere h_spheres[] = {
+        // 地面大球 (黄色)
+        {point3{0.0f, -100.5f, -1.0f}, 100.0f, {0.8f, 0.8f, 0.0f}},
+        {point3{2.5f, 0.0f, -1.1f}, 0.5f, {0.8f, 0.2f, 0.2f}},   // 左 红色
+        {point3{2.5f, 0.0f,  0.0f}, 0.5f, {0.2f, 0.8f, 0.2f}},   // 中 绿色
+        {point3{2.5f, 0.0f,  1.1f}, 0.5f, {0.2f, 0.2f, 0.8f}},   // 右 蓝色
+    };
+    int sphereCount = 4;
+
+    Sphere *d_spheres;
+    cudaMalloc(&d_spheres, sphereCount * sizeof(Sphere));
+    cudaMemcpy(d_spheres, h_spheres, sphereCount * sizeof(Sphere), cudaMemcpyHostToDevice);
+
+    Collection scene;
+    scene.spheres = d_spheres;
+    scene.sphereCount = sphereCount;
 
     cudaMallocPitch(&d_image, &pitch, width * sizeof(vec3), height);
 
     dim3 block(16, 16);
     dim3 grid((width + 15) / 16, (height + 15) / 16);
-    render<<<grid, block>>>(d_image, pitch, cam);
+    render<<<grid, block>>>(d_image, pitch, cam, scene);
     cudaDeviceSynchronize();
 
     h_image = new vec3[width * height];
@@ -112,5 +132,6 @@ int main()
     write_file(ppm, h_image, width, height, cam);
 
     cudaFree(d_image);
+    cudaFree(d_spheres);
     delete[] h_image;
 }
