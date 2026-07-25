@@ -10,6 +10,7 @@ struct HitRecord
     point3 point;
     vec3 normal;
     float t;
+    bool frontFace;
     const Material *hitMat;
 };
 

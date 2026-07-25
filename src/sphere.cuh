@@ -35,7 +35,13 @@ struct Sphere
         rec.t = t;
         rec.point = r.at(t);
         rec.normal = (rec.point - center) / radius;
+
+        rec.frontFace = dot(r.direction(), rec.normal) < 0;
+        if (!rec.frontFace)
+            rec.normal = -rec.normal;
+
         rec.hitMat = &mat;
+
         return true;
     }
 };
