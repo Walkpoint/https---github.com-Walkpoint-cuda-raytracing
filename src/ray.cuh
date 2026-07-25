@@ -6,6 +6,7 @@
 class Ray
 {
 public:
+    __host__ __device__ Ray() : orig{}, dir{} {}
     __host__ __device__ Ray(const point3 &origin, const vec3 &direction) : orig(origin), dir(direction) {}
 
     __host__ __device__ const point3 &origin() const { return orig; }

@@ -9,6 +9,7 @@
 #include "sphere.cuh"
 #include "collection.cuh"
 #include "material.cuh"
+#include "ray.cuh"
 
 const int width = 800, height = 600;
 
@@ -71,12 +72,20 @@ __global__ void render(vec3 *image, size_t pitch, Camera cam, Collection scene)
             }
             if (hitIdx >= 0)
             {
-                r = scatter(r, closestRec, attenuation, seed);
+                Ray scattered;
+                if (scatter(r, closestRec, attenuation, scattered, seed))
+                {
+                    r = scattered;
+                }
+                else
+                {
+                    pixel = pixel + attenuation;
+                    break;
+                }
             }
             else
             {
-                float t = 0.5f * (r.direction().y() + 1.0f);
-                pixel = pixel + attenuation * ((1.0f - t) * color{1.0f, 1.0f, 1.0f} + t * color{0.5f, 0.7f, 1.0f});
+                pixel = pixel + attenuation * color{0.0f, 0.0f, 0.0f};
                 break;
             }
         }
@@ -97,16 +106,16 @@ int main()
         width, height);
     cam.samples = 200;
 
-    Material Mat1{LAMBERTIAN, {0.8f, 0.8f, 0.0f}};
-    Material Mat2{METAL, {0.8f, 0.2f, 0.2f}, 0.0};
-    Material Mat3{DIELECTRIC, {1.0f, 1.0f, 1.0f}, 0.0f, 1.2f};
-    Material Mat4{LAMBERTIAN, {0.2f, 0.2f, 0.8f}};
+    Material MatGround{EMISSIVE, {0.9f, 0.8f, 0.6f}};    // 暖色发光地面
+    Material MatMetal {METAL,      {0.8f, 0.2f, 0.2f}, 0.0};
+    Material MatGlass {DIELECTRIC, {1.0f, 1.0f, 1.0f}, 0.0f, 1.5f};
+    Material MatBlue  {LAMBERTIAN, {0.2f, 0.2f, 0.8f}};
 
     Sphere h_spheres[] = {
-        {point3{0.0f, -100.5f, -1.0f}, 100.0f, Mat1}, // ground
-        {point3{2.5f, 0.0f, -1.1f}, 0.5f, Mat2},      // 左 红色
-        {point3{2.5f, 0.0f, 0.0f}, 0.5f, Mat3},       // 中 透明
-        {point3{2.5f, 0.0f, 1.1f}, 0.5f, Mat4},       // 右 蓝色
+        {point3{0.0f, -100.5f, -1.0f}, 100.0f, MatGround}, // 发光地面
+        {point3{2.5f, 0.0f, -1.1f},     0.5f, MatMetal},  // 左 金属
+        {point3{2.5f, 0.0f,  0.0f},     0.5f, MatGlass},  // 中 玻璃
+        {point3{2.5f, 0.0f,  1.1f},     0.5f, MatBlue},   // 右 漫反射
     };
     int sphereCount = 4;
 
