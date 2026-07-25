@@ -98,15 +98,15 @@ int main()
     cam.samples = 200;
 
     Material Mat1{LAMBERTIAN, {0.8f, 0.8f, 0.0f}};
-    Material Mat2{LAMBERTIAN, {0.8f, 0.2f, 0.2f}};
+    Material Mat2{METAL, {0.8f, 0.2f, 0.2f}, 0.0};
     Material Mat3{LAMBERTIAN, {0.2f, 0.8f, 0.2f}};
     Material Mat4{LAMBERTIAN, {0.2f, 0.2f, 0.8f}};
 
     Sphere h_spheres[] = {
         {point3{0.0f, -100.5f, -1.0f}, 100.0f, Mat1}, // ground
-        {point3{2.5f, 0.0f, -1.1f}, 0.5f, Mat2}, // 左 红色
-        {point3{2.5f, 0.0f, 0.0f}, 0.5f, Mat3},  // 中 绿色
-        {point3{2.5f, 0.0f, 1.1f}, 0.5f, Mat4},  // 右 蓝色
+        {point3{2.5f, 0.0f, -1.1f}, 0.5f, Mat2},      // 左 红色
+        {point3{2.5f, 0.0f, 0.0f}, 0.5f, Mat3},       // 中 绿色
+        {point3{2.5f, 0.0f, 1.1f}, 0.5f, Mat4},       // 右 蓝色
     };
     int sphereCount = 4;
 

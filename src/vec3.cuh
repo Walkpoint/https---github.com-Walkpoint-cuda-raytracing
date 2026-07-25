@@ -84,6 +84,11 @@ __host__ __device__ inline vec3 cross(const vec3 &a, const vec3 &b)
             a.e[0] * b.e[1] - a.e[1] * b.e[0]};
 }
 
+__host__ __device__ inline vec3 reflect(const vec3 &v, const vec3 &n)
+{
+    return v - 2.0f * dot(v, n) * n;
+}
+
 typedef vec3 point3;
 typedef vec3 color;
 
