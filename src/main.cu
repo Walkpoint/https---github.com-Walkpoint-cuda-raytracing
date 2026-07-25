@@ -26,9 +26,9 @@ void write_file(std::ofstream &outfile, vec3 *image, int w, int h, Camera cam)
         for (int j = 0; j < w; j++)
         {
             vec3 c = image[j + i * w];
-            outfile << int(255.99f * c.x()) << ' '
-                    << int(255.99f * c.y()) << ' '
-                    << int(255.99f * c.z()) << '\n';
+            outfile << int(255.99f * sqrtf(c.x())) << ' '
+                    << int(255.99f * sqrtf(c.y())) << ' '
+                    << int(255.99f * sqrtf(c.z())) << '\n';
         }
     }
 
