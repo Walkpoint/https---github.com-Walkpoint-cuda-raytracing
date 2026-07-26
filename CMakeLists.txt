@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.16)
 
 project(RayTracingWithCUDA LANGUAGES CUDA CXX)
 
+set(CMAKE_CUDA_STANDARD 14)
+set(CMAKE_CXX_STANDARD 14)
+
 find_package(glfw3 CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 
@@ -16,9 +19,12 @@ add_executable(RTWC
     src/sphere.cuh
     src/hitrecord.cuh
     src/collection.cuh
-    src/collection.cuh
+    src/material.cuh
+    src/random.cuh
+    src/aabb.cuh
+    src/triangle.cuh
+    src/bvh.cuh
 )
-
 
 target_compile_options(RTWC PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>

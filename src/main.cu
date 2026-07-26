@@ -1,6 +1,7 @@
 #include <iostream>
 #include <fstream>
 #include <cmath>
+#include <vector>
 
 #include "vec3.cuh"
 #include "math_utils.h"
@@ -10,6 +11,8 @@
 #include "collection.cuh"
 #include "material.cuh"
 #include "ray.cuh"
+#include "triangle.cuh"
+#include "bvh.cuh"
 
 const int width = 800, height = 600;
 
@@ -63,14 +66,23 @@ __global__ void render(vec3 *image, size_t pitch, Camera cam, Collection scene)
             for (int k = 0; k < scene.sphereCount; k++)
             {
                 HitRecord tmpRec;
-                Sphere &s = scene.spheres[k];
-                if (s.hit(r, 0.001f, closestRec.t, tmpRec))
+                if (scene.spheres[k].hit(r, 0.001f, closestRec.t, tmpRec))
                 {
                     closestRec = tmpRec;
                     hitIdx = k;
                 }
             }
-            if (hitIdx >= 0)
+            // 遍历三角形 BVH
+            if (scene.triCount > 0)
+            {
+                HitRecord tmpRec;
+                if (hit_bvh(scene.bvh, scene.tris, r, 0.001f, closestRec.t, tmpRec))
+                {
+                    closestRec = tmpRec;
+                    hitIdx = -2;  // 标记命中三角形
+                }
+            }
+            if (hitIdx != -1)
             {
                 Ray scattered;
                 if (scatter(r, closestRec, attenuation, scattered, seed))
@@ -99,33 +111,67 @@ int main()
     std::ofstream ppm("image.ppm");
 
     Camera cam(
-        point3{0.0f, 0.0f, 0.0f},
-        point3{1.0f, 0.0f, 0.0f},
+        point3{0.0f, 0.5f, 0.0f},       // 相机稍高于地面
+        point3{1.0f, -0.15f, 0.0f},     // 略微俯视
         vec3{0.0f, 1.0f, 0.0f},
         60.0f, 1.0f,
         width, height);
     cam.samples = 200;
 
-    Material MatGround{EMISSIVE, {0.9f, 0.8f, 0.6f}};    // 暖色发光地面
-    Material MatMetal {METAL,      {0.8f, 0.2f, 0.2f}, 0.0};
-    Material MatGlass {DIELECTRIC, {1.0f, 1.0f, 1.0f}, 0.0f, 1.5f};
-    Material MatBlue  {LAMBERTIAN, {0.2f, 0.2f, 0.8f}};
+    Material MatFloor   {EMISSIVE,    {1.0f, 0.95f, 0.8f}};
+    Material MatTri     {LAMBERTIAN,  {0.8f, 0.2f, 0.2f}};
+    Material MatMetal   {METAL,       {0.8f, 0.6f, 0.2f}, 0.0};
+    Material MatGlass   {DIELECTRIC,  {1.0f, 1.0f, 1.0f}, 0.0f, 1.5f};
+    Material MatBlue    {LAMBERTIAN,  {0.2f, 0.2f, 0.8f}};
 
+    // 球体
     Sphere h_spheres[] = {
-        {point3{0.0f, -100.5f, -1.0f}, 100.0f, MatGround}, // 发光地面
-        {point3{2.5f, 0.0f, -1.1f},     0.5f, MatMetal},  // 左 金属
-        {point3{2.5f, 0.0f,  0.0f},     0.5f, MatGlass},  // 中 玻璃
-        {point3{2.5f, 0.0f,  1.1f},     0.5f, MatBlue},   // 右 漫反射
+        {point3{2.5f, 0.0f, -1.1f}, 0.5f, MatMetal},
+        {point3{2.5f, 0.0f,  0.0f}, 0.5f, MatGlass},
+        {point3{2.5f, 0.0f,  1.1f}, 0.5f, MatBlue},
     };
-    int sphereCount = 4;
+    int sphereCount = 3;
+
+    // 三角形：发光地板 (大矩形 = 2 个三角形) + 一个彩色浮空三角
+    std::vector<Triangle> h_tris;
+    float floorY = -1.0f, floorSize = 20.0f;
+    // 地板三角 1
+    h_tris.push_back({{ -floorSize, floorY, -floorSize},
+                      {  floorSize, floorY, -floorSize},
+                      {  floorSize, floorY,  floorSize}, MatFloor});
+    // 地板三角 2
+    h_tris.push_back({{ -floorSize, floorY, -floorSize},
+                      {  floorSize, floorY,  floorSize},
+                      { -floorSize, floorY,  floorSize}, MatFloor});
+    // 浮空红色三角
+    h_tris.push_back({{3.5f, 0.3f, -0.3f},
+                      {4.0f, 0.3f,  0.5f},
+                      {3.0f, 1.5f,  0.1f}, MatTri});
+
+    // 建 BVH
+    std::vector<BVHNode> h_bvh;
+    build_bvh(h_bvh, h_tris, 0, (int)h_tris.size());
 
     Sphere *d_spheres;
     cudaMalloc(&d_spheres, sphereCount * sizeof(Sphere));
     cudaMemcpy(d_spheres, h_spheres, sphereCount * sizeof(Sphere), cudaMemcpyHostToDevice);
 
+    Triangle *d_tris = nullptr;
+    BVHNode  *d_bvh  = nullptr;
+    if (!h_tris.empty())
+    {
+        cudaMalloc(&d_tris, h_tris.size() * sizeof(Triangle));
+        cudaMemcpy(d_tris, h_tris.data(), h_tris.size() * sizeof(Triangle), cudaMemcpyHostToDevice);
+        cudaMalloc(&d_bvh, h_bvh.size() * sizeof(BVHNode));
+        cudaMemcpy(d_bvh, h_bvh.data(), h_bvh.size() * sizeof(BVHNode), cudaMemcpyHostToDevice);
+    }
+
     Collection scene;
-    scene.spheres = d_spheres;
+    scene.spheres     = d_spheres;
     scene.sphereCount = sphereCount;
+    scene.tris        = d_tris;
+    scene.triCount    = (int)h_tris.size();
+    scene.bvh         = d_bvh;
 
     cudaMallocPitch(&d_image, &pitch, width * sizeof(vec3), height);
 
@@ -144,5 +190,7 @@ int main()
 
     cudaFree(d_image);
     cudaFree(d_spheres);
+    if (d_tris) cudaFree(d_tris);
+    if (d_bvh)  cudaFree(d_bvh);
     delete[] h_image;
 }
