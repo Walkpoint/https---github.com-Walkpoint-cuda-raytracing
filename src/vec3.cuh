@@ -84,9 +84,40 @@ __host__ __device__ inline vec3 cross(const vec3 &a, const vec3 &b)
             a.e[0] * b.e[1] - a.e[1] * b.e[0]};
 }
 
+__host__ __device__ inline float length(const vec3 v)
+{
+    return std::sqrt(v.e[0] * v.e[0] + v.e[1] * v.e[1] + v.e[2] * v.e[2]);
+}
+
 __host__ __device__ inline vec3 reflect(const vec3 &v, const vec3 &n)
 {
     return v - 2.0f * dot(v, n) * n;
+}
+
+__host__ __device__ inline vec3 refract(const vec3 &v, const vec3 &n, float n1, float n2)
+{
+    float cos_theta1 = dot(v, n);
+    vec3 normal;
+    float eta;
+    if (cos_theta1 < 0)
+    {
+        normal = n;
+        cos_theta1 = -cos_theta1;
+        eta = n1 / n2;
+    }
+    else
+    {
+        normal = -n;
+        cos_theta1 = cos_theta1;
+        eta = n2 / n1;
+    }
+
+    float sin_theta2 = std::sqrtf(eta * eta * (1.0f - cos_theta1 * cos_theta1));
+    if (sin_theta2 > 1.0f - 1e-6f)
+        return reflect(v, normal);
+
+    float cos_theta2 = std::sqrtf(1.0f - sin_theta2 * sin_theta2);
+    return eta * v + (eta * cos_theta1 - cos_theta2) * normal;
 }
 
 __host__ __device__ inline float det(const vec3 &a, const vec3 &b, const vec3 &c)

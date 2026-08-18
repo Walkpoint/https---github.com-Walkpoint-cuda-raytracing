@@ -8,7 +8,8 @@
 enum MaterialType
 {
     LAMBERTIAN,
-    METAL
+    METAL,
+    DIELECTRICS
 };
 
 struct Material
@@ -16,7 +17,17 @@ struct Material
     MaterialType type;
     color albedo;
     float fuzz;
+    float n;
+    float ior;
 };
+
+// Schlick 近似：入射角余弦 + 折射率比值 → 反射概率
+__device__ inline float schlick(float cosine, float iorRatio)
+{
+    float r0 = (1.0f - iorRatio) / (1.0f + iorRatio);
+    r0 = r0 * r0;
+    return r0 + (1.0f - r0) * powf(1.0f - cosine, 5.0f);
+}
 
 __device__ Ray scatter(const Ray &rayIn, const HitRecord &rec,
                        color &attenuation, unsigned int &seed)
@@ -27,14 +38,30 @@ __device__ Ray scatter(const Ray &rayIn, const HitRecord &rec,
     {
         vec3 scatterDir = random_cosine_direction(rec.normal, seed);
         attenuation = attenuation * rec.hitMat->albedo;
-        return Ray(rec.point + rec.normal * 0.001f, scatterDir);
+        return Ray(rec.point + rec.normal * 0.001f, scatterDir, rayIn.mediumIor);
     }
     case METAL:
     {
         vec3 reflected = reflect(unit_vec(rayIn.direction()), rec.normal);
         vec3 scatterDir = reflected + rec.hitMat->fuzz * random_unit_vector(seed);
         attenuation = attenuation * rec.hitMat->albedo;
-        return Ray(rec.point + rec.normal * 0.001f, scatterDir);
+        return Ray(rec.point + rec.normal * 0.001f, scatterDir, rayIn.mediumIor);
+    }
+    case DIELECTRICS:
+    {
+        vec3 dirIn = unit_vec(rayIn.direction());
+        float cosTheta = dot(dirIn, rec.normal);
+        float ratio = (cosTheta < 0.0f) ? (rayIn.mediumIor / rec.hitMat->ior)
+                                        : (rec.hitMat->ior / rayIn.mediumIor);
+        // Schlick：按反射率概率选择反射或折射，让玻璃表面有真实反光
+        vec3 scatterDir = (random_float(seed) < schlick(fabsf(cosTheta), ratio))
+                              ? reflect(dirIn, rec.normal)
+                              : refract(dirIn, rec.normal, rayIn.mediumIor, rec.hitMat->ior);
+        // 沿散射方向偏移起点，避免下一跳立刻再次命中球面；
+        // 散射方向指向球内（进入或全反射）→ 介质为玻璃，否则回到空气
+        float newIor = (dot(scatterDir, rec.normal) < 0.0f) ? rec.hitMat->ior : 1.0f;
+        attenuation = attenuation * rec.hitMat->albedo;
+        return Ray(rec.point + scatterDir * 0.001f, scatterDir, newIor);
     }
     default:
         return rayIn;

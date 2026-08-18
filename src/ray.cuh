@@ -6,7 +6,8 @@
 class Ray
 {
 public:
-    __host__ __device__ Ray(const point3 &origin, const vec3 &direction) : orig(origin), dir(direction) {}
+    __host__ __device__ Ray(const point3 &origin, const vec3 &direction) : orig(origin), dir(direction), mediumIor(1.0f) {}
+    __host__ __device__ Ray(const point3 &origin, const vec3 &direction, const float mediumIor) : orig(origin), dir(direction), mediumIor(mediumIor) {}
 
     __host__ __device__ const point3 &origin() const { return orig; }
     __host__ __device__ const vec3 &direction() const { return dir; }
@@ -16,9 +17,9 @@ public:
         return orig + t * dir;
     }
 
-private:
     point3 orig;
     vec3 dir;
+    float mediumIor;
 };
 
 #endif
