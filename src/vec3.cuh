@@ -89,6 +89,11 @@ __host__ __device__ inline vec3 reflect(const vec3 &v, const vec3 &n)
     return v - 2.0f * dot(v, n) * n;
 }
 
+__host__ __device__ inline float det(const vec3 &a, const vec3 &b, const vec3 &c)
+{
+    return dot(a, cross(b, c));
+}
+
 typedef vec3 point3;
 typedef vec3 color;
 
