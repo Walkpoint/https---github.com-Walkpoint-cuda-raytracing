@@ -1,6 +1,8 @@
 #include <iostream>
 #include <fstream>
 #include <cmath>
+#include <vector>
+#include <random>
 
 #include "vec3.cuh"
 #include "math_utils.h"
@@ -11,7 +13,7 @@
 #include "collection.cuh"
 #include "material.cuh"
 
-const int width = 800, height = 600;
+const int width = 3840, height = 2160;
 
 vec3 *d_image;
 vec3 *h_image;
@@ -96,71 +98,127 @@ __global__ void render(vec3 *image, size_t pitch, Camera cam, Collection scene)
     row[x] = pixel / cam.samples;
 }
 
+// 主机端随机数（固定种子，可复现）
+std::mt19937 rng(20260818);
+std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
+
+float random_float_host() { return dist01(rng); }
+float random_float_host(float lo, float hi) { return lo + (hi - lo) * dist01(rng); }
+
+// 绕 y 轴旋转
+point3 rotate_y(const point3 &p, float cosA, float sinA)
+{
+    return {p.x() * cosA + p.z() * sinA, p.y(), -p.x() * sinA + p.z() * cosA};
+}
+
+// 往三角形数组里加一个绕 y 轴旋转了 yaw 的立方体（12 个三角形）
+void add_cube(std::vector<Triangle> &tris, const point3 &center, float half, float yaw, const Material &mat)
+{
+    float cs = cosf(yaw), sn = sinf(yaw);
+    auto corner = [&](float x, float y, float z) {
+        return center + rotate_y(point3{x, y, z}, cs, sn);
+    };
+    point3 p0 = corner(-half, -half, -half);
+    point3 p1 = corner( half, -half, -half);
+    point3 p2 = corner( half,  half, -half);
+    point3 p3 = corner(-half,  half, -half);
+    point3 p4 = corner(-half, -half,  half);
+    point3 p5 = corner( half, -half,  half);
+    point3 p6 = corner( half,  half,  half);
+    point3 p7 = corner(-half,  half,  half);
+
+    tris.push_back(Triangle(p1, p2, p6, mat)); tris.push_back(Triangle(p1, p6, p5, mat)); // +x 面
+    tris.push_back(Triangle(p0, p4, p7, mat)); tris.push_back(Triangle(p0, p7, p3, mat)); // -x 面
+    tris.push_back(Triangle(p3, p7, p6, mat)); tris.push_back(Triangle(p3, p6, p2, mat)); // +y 面
+    tris.push_back(Triangle(p0, p1, p5, mat)); tris.push_back(Triangle(p0, p5, p4, mat)); // -y 面
+    tris.push_back(Triangle(p4, p5, p6, mat)); tris.push_back(Triangle(p4, p6, p7, mat)); // +z 面
+    tris.push_back(Triangle(p1, p0, p3, mat)); tris.push_back(Triangle(p1, p3, p2, mat)); // -z 面
+}
+
 int main()
 {
     std::ofstream ppm("image.ppm");
 
+    // RTIW 封面相机：lookfrom (13,2,3)，看向原点，vfov 20°
     Camera cam(
-        point3{0.0f, 0.0f, 0.0f},
-        point3{1.0f, 0.0f, 0.0f},
+        point3{13.0f, 2.0f, 3.0f},
+        point3{0.0f, 0.0f, 0.0f} - point3{13.0f, 2.0f, 3.0f},
         vec3{0.0f, 1.0f, 0.0f},
-        60.0f, 1.0f,
+        20.0f, 1.0f,
         width, height);
-    cam.samples = 200;
+    cam.samples = 500;  // RTIW 最终渲染用 500，调试用 10
+    cam.maxDepth = 50;
 
-    Material Mat1{LAMBERTIAN, {0.8f, 0.8f, 0.0f}};
-    Material Mat2{METAL, {0.8f, 0.2f, 0.2f}, 0.0};
-    Material Mat3{LAMBERTIAN, {0.2f, 0.8f, 0.2f}};
-    Material MatGlass{DIELECTRICS, {1.0f, 1.0f, 1.0f}, 0.0f, 0.0f, 2.0f}; // 玻璃 ior = 1.5
+    std::vector<Sphere> h_spheres;
+    std::vector<Triangle> h_tris;
 
-    Sphere h_spheres[] = {
-        {point3{0.0f, -100.5f, -1.0f}, 100.0f, Mat1}, // ground
-        {point3{2.5f, 0.0f, 0.0f}, 0.5f, Mat3},       // 中 绿色
-        {point3{2.5f, 0.05f, 1.1f}, 0.5f, MatGlass},  // 右 玻璃（抬高 0.05 避免与地面相切）
-    };
-    int sphereCount = 3;
+    // 地面：两个大三角形组成 y = 0 平面（灰色 Lambertian）
+    Material groundMat{LAMBERTIAN, {0.5f, 0.5f, 0.5f}};
+    const float G = 60.0f;
+    h_tris.push_back(Triangle(point3{-G, 0, -G}, point3{ G, 0,  G}, point3{ G, 0, -G}, groundMat));
+    h_tris.push_back(Triangle(point3{-G, 0, -G}, point3{-G, 0,  G}, point3{ G, 0,  G}, groundMat));
+
+    // 随机小球场（和 RTIW 封面一致），其中 10% 换成随机旋转的立方体
+    for (int a = -11; a < 11; a++)
+    {
+        for (int b = -11; b < 11; b++)
+        {
+            float chooseMat = random_float_host();
+            point3 center{a + 0.9f * random_float_host(), 0.2f, b + 0.9f * random_float_host()};
+
+            if (length(center - point3{4.0f, 0.2f, 0.0f}) <= 0.9f)
+                continue;
+
+            Material mat;
+            if (chooseMat < 0.8f) // 漫反射
+            {
+                color albedo{random_float_host() * random_float_host(),
+                             random_float_host() * random_float_host(),
+                             random_float_host() * random_float_host()};
+                mat = Material{LAMBERTIAN, albedo};
+            }
+            else if (chooseMat < 0.95f) // 金属
+            {
+                color albedo{random_float_host(0.5f, 1.0f),
+                             random_float_host(0.5f, 1.0f),
+                             random_float_host(0.5f, 1.0f)};
+                mat = Material{METAL, albedo, random_float_host(0.0f, 0.5f)};
+            }
+            else // 玻璃
+            {
+                mat = Material{DIELECTRICS, {1.0f, 1.0f, 1.0f}, 0.0f, 0.0f, 1.5f};
+            }
+
+            if (random_float_host() < 0.1f) // 10% 换成绕 y 轴随机旋转的立方体（边长 0.4）
+                add_cube(h_tris, center, 0.2f, random_float_host(0.0f, 6.2831853f), mat);
+            else
+                h_spheres.push_back({center, 0.2f, mat});
+        }
+    }
+
+    // 三个大球：玻璃 / 漫反射 / 金属
+    h_spheres.push_back({point3{0.0f, 1.0f, 0.0f}, 1.0f, Material{DIELECTRICS, {1.0f, 1.0f, 1.0f}, 0.0f, 0.0f, 1.5f}});
+    h_spheres.push_back({point3{-4.0f, 1.0f, 0.0f}, 1.0f, Material{LAMBERTIAN, {0.4f, 0.2f, 0.1f}}});
+    h_spheres.push_back({point3{4.0f, 1.0f, 0.0f}, 1.0f, Material{METAL, {0.7f, 0.6f, 0.5f}, 0.0f}});
+
+    int sphereCount = h_spheres.size();
+    int triangleCount = h_tris.size();
 
     Sphere *d_spheres;
     cudaMalloc(&d_spheres, sphereCount * sizeof(Sphere));
-    cudaMemcpy(d_spheres, h_spheres, sphereCount * sizeof(Sphere), cudaMemcpyHostToDevice);
-
-    // 12 个三角形搭一个立方体，替代原来的红色金属球（边长 0.8，体积与半径 0.5 的球相近）
-    const float h = 0.4f;
-    const point3 c{2.5f, 0.0f, -1.1f};
-    point3 p0 = c + point3{-h, -h, -h};
-    point3 p1 = c + point3{ h, -h, -h};
-    point3 p2 = c + point3{ h,  h, -h};
-    point3 p3 = c + point3{-h,  h, -h};
-    point3 p4 = c + point3{-h, -h,  h};
-    point3 p5 = c + point3{ h, -h,  h};
-    point3 p6 = c + point3{ h,  h,  h};
-    point3 p7 = c + point3{-h,  h,  h};
-
-    Triangle h_tris[] = {
-        // +x 面
-        Triangle(p1, p2, p6, Mat2), Triangle(p1, p6, p5, Mat2),
-        // -x 面
-        Triangle(p0, p4, p7, Mat2), Triangle(p0, p7, p3, Mat2),
-        // +y 面
-        Triangle(p3, p7, p6, Mat2), Triangle(p3, p6, p2, Mat2),
-        // -y 面
-        Triangle(p0, p1, p5, Mat2), Triangle(p0, p5, p4, Mat2),
-        // +z 面
-        Triangle(p4, p5, p6, Mat2), Triangle(p4, p6, p7, Mat2),
-        // -z 面
-        Triangle(p1, p0, p3, Mat2), Triangle(p1, p3, p2, Mat2),
-    };
-    int triangleCount = 12;
+    cudaMemcpy(d_spheres, h_spheres.data(), sphereCount * sizeof(Sphere), cudaMemcpyHostToDevice);
 
     Triangle *d_tris;
     cudaMalloc(&d_tris, triangleCount * sizeof(Triangle));
-    cudaMemcpy(d_tris, h_tris, triangleCount * sizeof(Triangle), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_tris, h_tris.data(), triangleCount * sizeof(Triangle), cudaMemcpyHostToDevice);
 
     Collection scene;
     scene.spheres = d_spheres;
     scene.sphereCount = sphereCount;
     scene.triangles = d_tris;
     scene.triangleCount = triangleCount;
+
+    std::cout << "spheres: " << sphereCount << ", triangles: " << triangleCount << '\n';
 
     cudaMallocPitch(&d_image, &pitch, width * sizeof(vec3), height);
 
