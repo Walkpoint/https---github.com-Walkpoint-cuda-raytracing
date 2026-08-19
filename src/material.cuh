@@ -10,7 +10,8 @@ enum MaterialType
 {
     LAMBERTIAN,
     METAL,
-    DIELECTRICS
+    DIELECTRICS,
+    EMISSIVE
 };
 
 struct Material

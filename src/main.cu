@@ -15,6 +15,10 @@
 #include "bvh.h"
 #include "bvh_gpu.cuh"
 
+#include <assimp/Importer.hpp>
+#include <assimp/scene.h>
+#include <assimp/postprocess.h>
+
 const int width = 3840, height = 2160;
 
 vec3 *d_image;
@@ -66,6 +70,12 @@ __global__ void render(vec3 *image, size_t pitch, Camera cam, bvhDeviceData bhv)
             bool hitAny = intersectBVH(r, bhv, closestRec);
             if (hitAny)
             {
+                if (closestRec.hitMat->type == EMISSIVE)
+                {
+                    // 命中发光体：累加自发光，终止该路径
+                    pixel = pixel + attenuation * closestRec.hitMat->albedo;
+                    break;
+                }
                 r = scatter(r, closestRec, attenuation, seed);
             }
             else
@@ -123,78 +133,106 @@ void add_cube(std::vector<Triangle> &tris, const point3 &center, float half, flo
     tris.push_back(Triangle(p1, p3, p2, mat)); // -z 面
 }
 
+// 用 assimp 加载模型 → 三角形列表（整个模型统一材质，可缩放/平移）
+std::vector<Triangle> loadMesh(const char *path, const Material &mat,
+                               float scale, const point3 &offset)
+{
+    std::vector<Triangle> tris;
+
+    Assimp::Importer importer;
+    const aiScene *scene = importer.ReadFile(path,
+                                             aiProcess_Triangulate | aiProcess_JoinIdenticalVertices | aiProcess_GenNormals);
+
+    if (!scene || !scene->mRootNode || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE))
+    {
+        std::cerr << "Assimp error: " << importer.GetErrorString() << std::endl;
+        return tris;
+    }
+
+    for (unsigned int m = 0; m < scene->mNumMeshes; m++)
+    {
+        const aiMesh *mesh = scene->mMeshes[m];
+        for (unsigned int f = 0; f < mesh->mNumFaces; f++)
+        {
+            const aiFace &face = mesh->mFaces[f];
+            if (face.mNumIndices != 3)
+                continue;
+
+            auto toVec3 = [](const aiVector3D &v)
+            { return point3(v.x, v.y, v.z); };
+
+            point3 v0 = offset + toVec3(mesh->mVertices[face.mIndices[0]]) * scale;
+            point3 v1 = offset + toVec3(mesh->mVertices[face.mIndices[1]]) * scale;
+            point3 v2 = offset + toVec3(mesh->mVertices[face.mIndices[2]]) * scale;
+            tris.push_back(Triangle(v0, v1, v2, mat));
+        }
+    }
+    return tris;
+}
+
 int main()
 {
     std::ofstream ppm("image.ppm");
 
-    // RTIW 封面相机：lookfrom (13,2,3)，看向原点，vfov 20°
+    // 相机：康奈尔盒，从正面看向盒内
     Camera cam(
-        point3{13.0f, 2.0f, 3.0f},
-        point3{0.0f, 0.0f, 0.0f} - point3{13.0f, 2.0f, 3.0f},
+        point3{0.0f, 1.1f, 3.5f},
+        point3{0.0f, 0.9f, 0.0f} - point3{0.0f, 1.1f, 3.5f},
         vec3{0.0f, 1.0f, 0.0f},
-        20.0f, 1.0f,
+        50.0f, 1.0f,
         width, height);
-    cam.samples = 500; // RTIW 最终渲染用 500，调试用 10
+    cam.samples = 500; // 预览用 50，最终渲染可调高到 500
     cam.maxDepth = 50;
 
     std::vector<Sphere> h_spheres;
     std::vector<Triangle> h_tris;
 
-    // 地面：两个大三角形组成 y = 0 平面（灰色 Lambertian）
-    Material groundMat{LAMBERTIAN, {0.5f, 0.5f, 0.5f}};
-    const float G = 60.0f;
-    h_tris.push_back(Triangle(point3{-G, 0, -G}, point3{G, 0, G}, point3{G, 0, -G}, groundMat));
-    h_tris.push_back(Triangle(point3{-G, 0, -G}, point3{-G, 0, G}, point3{G, 0, G}, groundMat));
+    // 康奈尔盒：x∈[-1,1], y∈[0,2], z∈[-1,1]（正面开口），所有墙法线朝盒内
+    Material whiteMat{LAMBERTIAN, {0.73f, 0.73f, 0.73f}};
+    Material redMat{LAMBERTIAN, {0.63f, 0.065f, 0.05f}};
+    Material greenMat{LAMBERTIAN, {0.14f, 0.45f, 0.09f}};
 
-    // 随机小球场（和 RTIW 封面一致），其中 10% 换成随机旋转的立方体
-    for (int a = -11; a < 11; a++)
+    // 地板 (y=0, 法线 +y)
+    h_tris.push_back(Triangle(point3{-1, 0, -1}, point3{1, 0, 1}, point3{1, 0, -1}, whiteMat));
+    h_tris.push_back(Triangle(point3{-1, 0, -1}, point3{-1, 0, 1}, point3{1, 0, 1}, whiteMat));
+    // 天花板 (y=2, 法线 -y)
+    h_tris.push_back(Triangle(point3{-1, 2, -1}, point3{1, 2, -1}, point3{1, 2, 1}, whiteMat));
+    h_tris.push_back(Triangle(point3{-1, 2, -1}, point3{1, 2, 1}, point3{-1, 2, 1}, whiteMat));
+    // 后墙 (z=-1, 法线 +z)
+    h_tris.push_back(Triangle(point3{-1, 0, -1}, point3{1, 0, -1}, point3{1, 2, -1}, whiteMat));
+    h_tris.push_back(Triangle(point3{-1, 0, -1}, point3{1, 2, -1}, point3{-1, 2, -1}, whiteMat));
+    // 左墙 (x=-1, 法线 +x, 红色)
+    h_tris.push_back(Triangle(point3{-1, 0, -1}, point3{-1, 2, 1}, point3{-1, 0, 1}, redMat));
+    h_tris.push_back(Triangle(point3{-1, 0, -1}, point3{-1, 2, -1}, point3{-1, 2, 1}, redMat));
+    // 右墙 (x=+1, 法线 -x, 绿色)
+    h_tris.push_back(Triangle(point3{1, 0, -1}, point3{1, 0, 1}, point3{1, 2, 1}, greenMat));
+    h_tris.push_back(Triangle(point3{1, 0, -1}, point3{1, 2, 1}, point3{1, 2, -1}, greenMat));
+
+    // 天花板内嵌发光面板（灯光）
+    Material lightMat{EMISSIVE, color{1.0f, 0.95f, 0.9f} * 12.0f};
+    h_tris.push_back(Triangle(point3{-0.4f, 1.99f, -0.5f}, point3{0.4f, 1.99f, 0.5f}, point3{0.4f, 1.99f, -0.5f}, lightMat));
+    h_tris.push_back(Triangle(point3{-0.4f, 1.99f, -0.5f}, point3{-0.4f, 1.99f, 0.5f}, point3{0.4f, 1.99f, 0.5f}, lightMat));
+
+    // 猴头：缩小到原体积的 1/10（scale = cbrt(0.1) ≈ 0.46），放盒内中间偏上
+    Material monkeyMat{METAL, {0.65f, 0.65f, 0.65f}, 0.05f};
+    std::vector<Triangle> monkey = loadMesh("MonkeyHead.obj", monkeyMat, 0.46f, point3{0.0f, 0.85f, 0.0f});
+    if (monkey.empty())
     {
-        for (int b = -11; b < 11; b++)
-        {
-            float chooseMat = random_float_host();
-            point3 center{a + 0.9f * random_float_host(), 0.2f, b + 0.9f * random_float_host()};
-
-            if (length(center - point3{4.0f, 0.2f, 0.0f}) <= 0.9f)
-                continue;
-
-            Material mat;
-            if (chooseMat < 0.8f) // 漫反射
-            {
-                color albedo{random_float_host() * random_float_host(),
-                             random_float_host() * random_float_host(),
-                             random_float_host() * random_float_host()};
-                mat = Material{LAMBERTIAN, albedo};
-            }
-            else if (chooseMat < 0.95f) // 金属
-            {
-                color albedo{random_float_host(0.5f, 1.0f),
-                             random_float_host(0.5f, 1.0f),
-                             random_float_host(0.5f, 1.0f)};
-                mat = Material{METAL, albedo, random_float_host(0.0f, 0.5f)};
-            }
-            else // 玻璃
-            {
-                mat = Material{DIELECTRICS, {1.0f, 1.0f, 1.0f}, 0.0f, 0.0f, 1.5f};
-            }
-
-            if (random_float_host() < 0.1f) // 10% 换成绕 y 轴随机旋转的立方体（边长 0.4）
-                add_cube(h_tris, center, 0.2f, random_float_host(0.0f, 6.2831853f), mat);
-            else
-                h_spheres.push_back({center, 0.2f, mat});
-        }
+        std::cerr << "Failed to load MonkeyHead.obj" << std::endl;
+        return 1;
     }
-
-    // 三个大球：玻璃 / 漫反射 / 金属
-    h_spheres.push_back({point3{0.0f, 1.0f, 0.0f}, 1.0f, Material{DIELECTRICS, {1.0f, 1.0f, 1.0f}, 0.0f, 0.0f, 1.5f}});
-    h_spheres.push_back({point3{-4.0f, 1.0f, 0.0f}, 1.0f, Material{LAMBERTIAN, {0.4f, 0.2f, 0.1f}}});
-    h_spheres.push_back({point3{4.0f, 1.0f, 0.0f}, 1.0f, Material{METAL, {0.7f, 0.6f, 0.5f}, 0.0f}});
+    h_tris.insert(h_tris.end(), monkey.begin(), monkey.end());
+    std::cout << "monkey triangles: " << monkey.size() << '\n';
 
     int sphereCount = h_spheres.size();
     int triangleCount = h_tris.size();
 
-    Sphere *d_spheres;
-    cudaMalloc(&d_spheres, sphereCount * sizeof(Sphere));
-    cudaMemcpy(d_spheres, h_spheres.data(), sphereCount * sizeof(Sphere), cudaMemcpyHostToDevice);
+    Sphere *d_spheres = nullptr;
+    if (sphereCount > 0)
+    {
+        cudaMalloc(&d_spheres, sphereCount * sizeof(Sphere));
+        cudaMemcpy(d_spheres, h_spheres.data(), sphereCount * sizeof(Sphere), cudaMemcpyHostToDevice);
+    }
 
     Triangle *d_tris;
     cudaMalloc(&d_tris, triangleCount * sizeof(Triangle));
