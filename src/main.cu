@@ -12,6 +12,7 @@
 #include "triangle.cuh"
 #include "collection.cuh"
 #include "material.cuh"
+#include "bvh.h"
 
 const int width = 3840, height = 2160;
 
@@ -29,9 +30,9 @@ void write_file(std::ofstream &outfile, vec3 *image, int w, int h, Camera cam)
         for (int j = 0; j < w; j++)
         {
             vec3 c = image[j + i * w];
-            outfile << int(255.99f * sqrtf(c.x())) << ' '
-                    << int(255.99f * sqrtf(c.y())) << ' '
-                    << int(255.99f * sqrtf(c.z())) << '\n';
+            outfile << int(255.99f * sqrtf(c.x)) << ' '
+                    << int(255.99f * sqrtf(c.y)) << ' '
+                    << int(255.99f * sqrtf(c.z)) << '\n';
         }
     }
 
@@ -88,7 +89,7 @@ __global__ void render(vec3 *image, size_t pitch, Camera cam, Collection scene)
             }
             else
             {
-                float t = 0.5f * (r.direction().y() + 1.0f);
+                float t = 0.5f * (r.dir.y + 1.0f);
                 pixel = pixel + attenuation * ((1.0f - t) * color{1.0f, 1.0f, 1.0f} + t * color{0.5f, 0.7f, 1.0f});
                 break;
             }
@@ -108,7 +109,7 @@ float random_float_host(float lo, float hi) { return lo + (hi - lo) * dist01(rng
 // 绕 y 轴旋转
 point3 rotate_y(const point3 &p, float cosA, float sinA)
 {
-    return {p.x() * cosA + p.z() * sinA, p.y(), -p.x() * sinA + p.z() * cosA};
+    return {p.x * cosA + p.z * sinA, p.y, -p.x * sinA + p.z * cosA};
 }
 
 // 往三角形数组里加一个绕 y 轴旋转了 yaw 的立方体（12 个三角形）

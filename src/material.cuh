@@ -2,6 +2,7 @@
 #define MATERIAL_H
 
 #include "vec3.cuh"
+#include "ray.cuh"
 #include "random.cuh"
 #include "hitrecord.cuh"
 
@@ -29,7 +30,7 @@ __device__ inline float schlick(float cosine, float iorRatio)
     return r0 + (1.0f - r0) * powf(1.0f - cosine, 5.0f);
 }
 
-__device__ Ray scatter(const Ray &rayIn, const HitRecord &rec,
+__device__ inline Ray scatter(const Ray &rayIn, const HitRecord &rec,
                        color &attenuation, unsigned int &seed)
 {
     switch (rec.hitMat->type)
@@ -42,14 +43,14 @@ __device__ Ray scatter(const Ray &rayIn, const HitRecord &rec,
     }
     case METAL:
     {
-        vec3 reflected = reflect(unit_vec(rayIn.direction()), rec.normal);
+        vec3 reflected = reflect(unit_vec(rayIn.dir), rec.normal);
         vec3 scatterDir = reflected + rec.hitMat->fuzz * random_unit_vector(seed);
         attenuation = attenuation * rec.hitMat->albedo;
         return Ray(rec.point + rec.normal * 0.001f, scatterDir, rayIn.mediumIor);
     }
     case DIELECTRICS:
     {
-        vec3 dirIn = unit_vec(rayIn.direction());
+        vec3 dirIn = unit_vec(rayIn.dir);
         float cosTheta = dot(dirIn, rec.normal);
         float ratio = (cosTheta < 0.0f) ? (rayIn.mediumIor / rec.hitMat->ior)
                                         : (rec.hitMat->ior / rayIn.mediumIor);

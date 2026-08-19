@@ -16,7 +16,9 @@ add_executable(RTWC
     src/sphere.cuh
     src/hitrecord.cuh
     src/collection.cuh
-    src/collection.cuh
+    src/triangle.cuh
+    src/bvh.h
+    src/bvh.cpp
 )
 
 

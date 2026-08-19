@@ -36,11 +36,11 @@ __device__ inline vec3 random_cosine_direction(const vec3& normal, unsigned int&
     vec3 localDir = {cosf(phi) * sinTheta, sinf(phi) * sinTheta, cosTheta};
 
     vec3 w = normal;
-    vec3 a = (fabsf(w.x()) > 0.9f) ? vec3{0, 1, 0} : vec3{1, 0, 0};
+    vec3 a = (fabsf(w.x) > 0.9f) ? vec3{0, 1, 0} : vec3{1, 0, 0};
     vec3 v = unit_vec(cross(w, a));
     vec3 u = cross(w, v);
 
-    return localDir.x() * u + localDir.y() * v + localDir.z() * w;
+    return localDir.x * u + localDir.y * v + localDir.z * w;
 }
 
 #endif

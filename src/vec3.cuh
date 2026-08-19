@@ -5,11 +5,19 @@
 
 struct vec3
 {
-    float e[3];
+    union
+    {
+        struct
+        {
+            float x, y, z;
+        };
+        float e[3];
+    };
 
-    __host__ __device__ float x() const { return e[0]; }
-    __host__ __device__ float y() const { return e[1]; }
-    __host__ __device__ float z() const { return e[2]; }
+    __host__ __device__ vec3(float x, float y, float z)
+        : x(x), y(y), z(z) {};
+
+    __host__ __device__ vec3() {}
 
     __host__ __device__ vec3 operator+(const vec3 &v) const
     {

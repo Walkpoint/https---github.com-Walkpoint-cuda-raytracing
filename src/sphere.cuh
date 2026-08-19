@@ -14,9 +14,9 @@ struct Sphere
 
     __device__ bool hit(const Ray &r, float tMin, float tMax, HitRecord &rec) const
     {
-        vec3 oc = r.origin() - center;
-        float a = dot(r.direction(), r.direction());
-        float b = dot(oc, r.direction());
+        vec3 oc = r.orig - center;
+        float a = dot(r.dir, r.dir);
+        float b = dot(oc, r.dir);
         float c = dot(oc, oc) - radius * radius;
         float d = b * b - a * c;
 

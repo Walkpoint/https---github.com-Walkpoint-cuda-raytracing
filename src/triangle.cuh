@@ -24,10 +24,10 @@ struct Triangle
 
     __device__ bool hit(const Ray &r, float tMin, float tMax, HitRecord &rec) const
     {
-        vec3 O = r.origin();
+        vec3 O = r.orig;
         vec3 T = O - v0;
 
-        vec3 D = r.direction();
+        vec3 D = r.dir;
 
         float detm = det(-D, E1, E2);
         if (std::fabs(detm) < 1e-8)
