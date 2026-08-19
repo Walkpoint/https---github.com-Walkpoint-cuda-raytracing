@@ -11,9 +11,10 @@ namespace
     constexpr int MAX_DEPTH = 24;
 }
 
-bvhTree::bvhTree(const std::vector<Triangle> &triangles)
+bvhTree::bvhTree(const std::vector<Triangle> &triangles, const std::vector<Sphere> &spheres)
 {
-    prims.reserve(triangles.size());
+    prims.reserve(triangles.size() + spheres.size());
+    // 三角形：index = 自身下标（>= 0）
     for (int i = 0; i < static_cast<int>(triangles.size()); i++)
     {
         const Triangle &tri = triangles[i];
@@ -21,16 +22,24 @@ bvhTree::bvhTree(const std::vector<Triangle> &triangles)
         vec3 centroid = (tri.v0 + tri.v1 + tri.v2) / 3.0f;
         prims.push_back({bound, centroid, i});
     }
+    // 球体：index 编码为 -1 - i（< 0），遍历端据此区分图元类型
+    for (int i = 0; i < static_cast<int>(spheres.size()); i++)
+    {
+        const Sphere &s = spheres[i];
+        vec3 r(s.radius, s.radius, s.radius);
+        prims.push_back({aabb(s.center - r, s.center + r), s.center, -1 - i});
+    }
 }
 
-bvhTree bvhTree::build(const std::vector<Triangle> &triangles)
+bvhTree bvhTree::build(const std::vector<Triangle> &triangles,
+                       const std::vector<Sphere> &spheres)
 {
     // 空输入直接返回空树：不建任何节点，遍历端用 tree.empty() 短路
-    if (triangles.empty())
+    if (triangles.empty() && spheres.empty())
         return bvhTree();
 
-    bvhTree t(triangles);
-    t.orderPrims.reserve(triangles.size());
+    bvhTree t(triangles, spheres);
+    t.orderPrims.reserve(t.prims.size());
     t.buildBVH(t.addNode(), 0, static_cast<int>(t.prims.size()), 0);
     return t;
 }

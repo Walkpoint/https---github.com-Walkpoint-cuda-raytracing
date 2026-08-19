@@ -10,10 +10,10 @@ struct aabb
     vec3 boxMin;
     vec3 boxMax;
 
-    __device__ __host__ bool hit(Ray r)
+    __device__ __host__ bool hit(Ray r, float tMin, float tMax) const
     {
-        float t_near = -1e8f;
-        float t_far = 1e8f;
+        float t_near = tMin;
+        float t_far = tMax;
 
         const vec3 o = r.orig;
         const vec3 d = r.dir;
@@ -99,8 +99,8 @@ struct aabb
         boxMax.z = fmaxf(zmin, zmax);
     }
 
-    __device__ __host__ aabb(vec3 boxMin, vec3 BoxMax)
-        : boxMin(boxMin), boxMax(boxMax) {}
+    __device__ __host__ aabb(vec3 boxMinIn, vec3 boxMaxIn)
+        : boxMin(boxMinIn), boxMax(boxMaxIn) {}
 
     __device__ __host__ aabb()
     {

@@ -4,6 +4,7 @@ project(RayTracingWithCUDA LANGUAGES CUDA CXX)
 
 find_package(glfw3 CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
+find_package(assimp CONFIG REQUIRED)
 
 include_directories(include)
 
@@ -20,6 +21,8 @@ add_executable(RTWC
     src/bvh.h
     src/bvh.cpp
 )
+
+target_link_libraries(RTWC assimp::assimp)
 
 
 target_compile_options(RTWC PRIVATE
