@@ -19,10 +19,7 @@ add_executable(RTWC
     src/math_utils.h
     src/ray.cuh
     src/camera.cuh
-    src/sphere.cuh
     src/hitrecord.cuh
-    src/collection.cuh
-    src/triangle.cuh
     src/bvh.h
     src/bvh.cpp
     include/glad/glad.c
@@ -32,6 +29,10 @@ add_executable(RTWC
     src/shader/shader.cpp
     src/freecamera.h
     src/freecamera.cpp
+    src/transform.h
+    src/scene.h
+    src/bake.h
+    src/bake.cpp
 )
 
 target_link_libraries(RTWC PRIVATE assimp::assimp glfw OpenGL::GL CUDA::cudart)

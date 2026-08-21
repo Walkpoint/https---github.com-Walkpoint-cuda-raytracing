@@ -16,9 +16,10 @@ struct Primitive
 
 struct mesh
 {
-    std::vector<vec3> positions;
-    std::vector<vec3> normals;
-    std::vector<vec2> uvs;
+    std::vector<vec3>      positions;
+    std::vector<vec3>      normals;
+    std::vector<vec2>      uvs;
+    std::vector<uint32_t>  indices; // 索引缓冲：每 3 个 = 1 个三角形
     std::vector<Primitive> primitives;
     aabb localBounds;
 };

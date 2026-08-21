@@ -10,6 +10,8 @@
 #include "random.cuh"
 #include "camera.cuh"
 #include "material.cuh"
+#include "scene.h"
+#include "bake.h"
 #include "bvh.h"
 #include "bvh_gpu.cuh"
 
@@ -131,56 +133,42 @@ std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
 float random_float_host() { return dist01(rng); }
 float random_float_host(float lo, float hi) { return lo + (hi - lo) * dist01(rng); }
 
-// 追加一个三角形（3 个世界顶点 + 材质 ID）到世界缓冲
-static void addTri(std::vector<vec3> &pos, std::vector<uint32_t> &idx, std::vector<int> &triMat,
-                   const point3 &a, const point3 &b, const point3 &c, int matId)
-{
-    uint32_t base = static_cast<uint32_t>(pos.size());
-    pos.push_back(a);
-    pos.push_back(b);
-    pos.push_back(c);
-    idx.push_back(base);
-    idx.push_back(base + 1);
-    idx.push_back(base + 2);
-    triMat.push_back(matId);
-}
-
-// 用 assimp 加载模型 → 追加到世界顶点/索引/材质缓冲（整个模型统一材质，可缩放/平移）
-static bool loadMesh(const char *path, float scale, const point3 &offset, int matId,
-                     std::vector<vec3> &pos, std::vector<uint32_t> &idx, std::vector<int> &triMat)
+// 用 assimp 加载模型 → 局部空间 mesh（变换交给节点），整个模型一个材质组
+static bool loadMesh(const char *path, int matId, mesh &out)
 {
     Assimp::Importer importer;
-    const aiScene *scene = importer.ReadFile(path,
-                                             aiProcess_Triangulate | aiProcess_JoinIdenticalVertices | aiProcess_GenNormals);
+    const aiScene *s = importer.ReadFile(path,
+                                         aiProcess_Triangulate | aiProcess_JoinIdenticalVertices | aiProcess_GenNormals);
 
-    if (!scene || !scene->mRootNode || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE))
+    if (!s || !s->mRootNode || (s->mFlags & AI_SCENE_FLAGS_INCOMPLETE))
     {
         std::cerr << "Assimp error: " << importer.GetErrorString() << std::endl;
         return false;
     }
 
     size_t triCount = 0;
-    for (unsigned int m = 0; m < scene->mNumMeshes; m++)
+    for (unsigned int m = 0; m < s->mNumMeshes; m++)
     {
-        const aiMesh *mesh = scene->mMeshes[m];
-        uint32_t base = static_cast<uint32_t>(pos.size());
-        for (unsigned int v = 0; v < mesh->mNumVertices; v++)
+        const aiMesh *am = s->mMeshes[m];
+        uint32_t base = static_cast<uint32_t>(out.positions.size());
+        for (unsigned int v = 0; v < am->mNumVertices; v++)
         {
-            const aiVector3D &p = mesh->mVertices[v];
-            pos.push_back(offset + point3(p.x, p.y, p.z) * scale);
+            const aiVector3D &p = am->mVertices[v];
+            out.positions.push_back(point3(p.x, p.y, p.z));
         }
-        for (unsigned int f = 0; f < mesh->mNumFaces; f++)
+        for (unsigned int f = 0; f < am->mNumFaces; f++)
         {
-            const aiFace &face = mesh->mFaces[f];
+            const aiFace &face = am->mFaces[f];
             if (face.mNumIndices != 3)
                 continue;
-            idx.push_back(base + face.mIndices[0]);
-            idx.push_back(base + face.mIndices[1]);
-            idx.push_back(base + face.mIndices[2]);
-            triMat.push_back(matId);
+            out.indices.push_back(base + face.mIndices[0]);
+            out.indices.push_back(base + face.mIndices[1]);
+            out.indices.push_back(base + face.mIndices[2]);
             triCount++;
         }
     }
+    // 整个模型一个材质组
+    out.primitives.push_back({0, static_cast<uint32_t>(out.indices.size()), matId});
     return triCount > 0;
 }
 
@@ -198,74 +186,101 @@ int main()
     camP.samples = 500; // 预览用，最终渲染可调高到 500
     camP.maxDepth = 50;
 
-    // 世界空间平铺缓冲：顶点 / 索引 / 每三角形材质ID
-    std::vector<vec3> worldPos;
-    std::vector<uint32_t> worldIdx;
-    std::vector<int> triMaterial;
+    // ===== 搭场景（可编辑的局部坐标系）→ bake 出世界数据 =====
+    Scene scene;
 
-    // 材质表（用 ID 引用）
-    std::vector<Material> h_materials;
-    auto addMaterial = [&h_materials](const Material &m)
+    // 材质表（ID 引用）
+    auto addMat = [&scene](const Material &m)
     {
-        h_materials.push_back(m);
-        return static_cast<int>(h_materials.size() - 1);
+        scene.materials.push_back(m);
+        return static_cast<int>(scene.materials.size() - 1);
     };
-    const int matWhite  = addMaterial(Material{LAMBERTIAN, {0.73f, 0.73f, 0.73f}});
-    const int matRed    = addMaterial(Material{LAMBERTIAN, {0.63f, 0.065f, 0.05f}});
-    const int matGreen  = addMaterial(Material{LAMBERTIAN, {0.14f, 0.45f, 0.09f}});
-    const int matLight  = addMaterial(Material{EMISSIVE, color{1.0f, 0.95f, 0.9f} * 12.0f});
-    const int matMonkey = addMaterial(Material{METAL, {0.65f, 0.65f, 0.65f}, 0.05f});
+    const int matWhite  = addMat(Material{LAMBERTIAN, {0.73f, 0.73f, 0.73f}});
+    const int matRed    = addMat(Material{LAMBERTIAN, {0.63f, 0.065f, 0.05f}});
+    const int matGreen  = addMat(Material{LAMBERTIAN, {0.14f, 0.45f, 0.09f}});
+    const int matLight  = addMat(Material{EMISSIVE, color{1.0f, 0.95f, 0.9f} * 12.0f});
+    const int matMonkey = addMat(Material{METAL, {0.65f, 0.65f, 0.65f}, 0.05f});
 
-    // 康奈尔盒：x∈[-1,1], y∈[0,2], z∈[-1,1]（正面开口），所有墙法线朝盒内
-    // 地板 (y=0, 法线 +y)
-    addTri(worldPos, worldIdx, triMaterial, {-1, 0, -1}, {1, 0, 1}, {1, 0, -1}, matWhite);
-    addTri(worldPos, worldIdx, triMaterial, {-1, 0, -1}, {-1, 0, 1}, {1, 0, 1}, matWhite);
-    // 天花板 (y=2, 法线 -y)
-    addTri(worldPos, worldIdx, triMaterial, {-1, 2, -1}, {1, 2, -1}, {1, 2, 1}, matWhite);
-    addTri(worldPos, worldIdx, triMaterial, {-1, 2, -1}, {1, 2, 1}, {-1, 2, 1}, matWhite);
-    // 后墙 (z=-1, 法线 +z)
-    addTri(worldPos, worldIdx, triMaterial, {-1, 0, -1}, {1, 0, -1}, {1, 2, -1}, matWhite);
-    addTri(worldPos, worldIdx, triMaterial, {-1, 0, -1}, {1, 2, -1}, {-1, 2, -1}, matWhite);
-    // 左墙 (x=-1, 法线 +x, 红色)
-    addTri(worldPos, worldIdx, triMaterial, {-1, 0, -1}, {-1, 2, 1}, {-1, 0, 1}, matRed);
-    addTri(worldPos, worldIdx, triMaterial, {-1, 0, -1}, {-1, 2, -1}, {-1, 2, 1}, matRed);
-    // 右墙 (x=+1, 法线 -x, 绿色)
-    addTri(worldPos, worldIdx, triMaterial, {1, 0, -1}, {1, 0, 1}, {1, 2, 1}, matGreen);
-    addTri(worldPos, worldIdx, triMaterial, {1, 0, -1}, {1, 2, 1}, {1, 2, -1}, matGreen);
+    // 康奈尔盒 mesh（局部空间，每三角形一个 primitive 携带材质）
+    mesh box;
+    auto boxTri = [&box](const vec3 &a, const vec3 &b, const vec3 &c, int matId)
+    {
+        uint32_t base = (uint32_t)box.positions.size();
+        box.positions.push_back(a);
+        box.positions.push_back(b);
+        box.positions.push_back(c);
+        box.indices.push_back(base);
+        box.indices.push_back(base + 1);
+        box.indices.push_back(base + 2);
+        box.primitives.push_back({(uint32_t)(box.indices.size() - 3), 3, matId});
+    };
+    // 地板 (y=0)
+    boxTri({-1, 0, -1}, {1, 0, 1}, {1, 0, -1}, matWhite);
+    boxTri({-1, 0, -1}, {-1, 0, 1}, {1, 0, 1}, matWhite);
+    // 天花板 (y=2)
+    boxTri({-1, 2, -1}, {1, 2, -1}, {1, 2, 1}, matWhite);
+    boxTri({-1, 2, -1}, {1, 2, 1}, {-1, 2, 1}, matWhite);
+    // 后墙 (z=-1)
+    boxTri({-1, 0, -1}, {1, 0, -1}, {1, 2, -1}, matWhite);
+    boxTri({-1, 0, -1}, {1, 2, -1}, {-1, 2, -1}, matWhite);
+    // 左墙 (x=-1, 红)
+    boxTri({-1, 0, -1}, {-1, 2, 1}, {-1, 0, 1}, matRed);
+    boxTri({-1, 0, -1}, {-1, 2, -1}, {-1, 2, 1}, matRed);
+    // 右墙 (x=+1, 绿)
+    boxTri({1, 0, -1}, {1, 0, 1}, {1, 2, 1}, matGreen);
+    boxTri({1, 0, -1}, {1, 2, 1}, {1, 2, -1}, matGreen);
+    // 发光面板（灯光）
+    boxTri({-0.4f, 1.99f, -0.5f}, {0.4f, 1.99f, 0.5f}, {0.4f, 1.99f, -0.5f}, matLight);
+    boxTri({-0.4f, 1.99f, -0.5f}, {-0.4f, 1.99f, 0.5f}, {0.4f, 1.99f, 0.5f}, matLight);
 
-    // 天花板内嵌发光面板（灯光）
-    addTri(worldPos, worldIdx, triMaterial, {-0.4f, 1.99f, -0.5f}, {0.4f, 1.99f, 0.5f}, {0.4f, 1.99f, -0.5f}, matLight);
-    addTri(worldPos, worldIdx, triMaterial, {-0.4f, 1.99f, -0.5f}, {-0.4f, 1.99f, 0.5f}, {0.4f, 1.99f, 0.5f}, matLight);
-
-    // 猴头：缩小到原体积的 1/10（scale = cbrt(0.1) ≈ 0.46），放盒内中间偏上
-    size_t triBefore = worldIdx.size() / 3;
-    if (!loadMesh("MonkeyHead.obj", 0.46f, point3{0.0f, 0.85f, 0.0f}, matMonkey,
-                  worldPos, worldIdx, triMaterial))
+    // 猴头 mesh（局部空间）
+    mesh monkey;
+    if (!loadMesh("MonkeyHead.obj", matMonkey, monkey))
     {
         std::cerr << "Failed to load MonkeyHead.obj" << std::endl;
         return 1;
     }
-    std::cout << "monkey triangles: " << (worldIdx.size() / 3 - triBefore) << '\n';
+    std::cout << "monkey triangles: " << monkey.indices.size() / 3 << '\n';
 
-    const int triangleCount = static_cast<int>(worldIdx.size() / 3);
-    std::cout << "triangles: " << triangleCount << ", materials: " << h_materials.size() << '\n';
+    // 节点树：根(0) → 盒节点、猴头节点
+    scene.nodes.push_back({}); // 根（世界）
+    sceneNode boxNode;
+    boxNode.parent = 0;
+    boxNode.meshID = (int32_t)scene.meshes.size();
+    scene.meshes.push_back(box);
+    scene.nodes[0].children.push_back((int32_t)scene.nodes.size());
+    scene.nodes.push_back(boxNode);
+
+    sceneNode monkeyNode;
+    monkeyNode.parent = 0;
+    monkeyNode.meshID = (int32_t)scene.meshes.size();
+    monkeyNode.local.scale = {0.46f, 0.46f, 0.46f};  // 缩小到 1/10 体积
+    monkeyNode.local.position = {0.0f, 0.85f, 0.0f}; // 盒内中间偏上
+    scene.meshes.push_back(monkey);
+    scene.nodes[0].children.push_back((int32_t)scene.nodes.size());
+    scene.nodes.push_back(monkeyNode);
+
+    // bake：场景 → 世界空间平铺数据（唯一读 Scene 的入口）
+    bakeScene baked = bake(scene);
+    std::cout << "triangles: " << baked.indices.size() / 3
+              << ", materials: " << baked.materials.size() << '\n';
 
     // BVH（新 API：顶点 + 索引）
-    bvhTree bvh = bvhTree::build(worldPos, worldIdx);
+    bvhTree bvh = bvhTree::build(baked.positions, baked.indices);
 
     // 上传顶点/索引/材质ID/材质表
     vec3 *d_positions = nullptr;
     uint32_t *d_indices = nullptr;
     int *d_triMaterial = nullptr;
     Material *d_materials = nullptr;
-    cudaMalloc(&d_positions, worldPos.size() * sizeof(vec3));
-    cudaMemcpy(d_positions, worldPos.data(), worldPos.size() * sizeof(vec3), cudaMemcpyHostToDevice);
-    cudaMalloc(&d_indices, worldIdx.size() * sizeof(uint32_t));
-    cudaMemcpy(d_indices, worldIdx.data(), worldIdx.size() * sizeof(uint32_t), cudaMemcpyHostToDevice);
-    cudaMalloc(&d_triMaterial, triMaterial.size() * sizeof(int));
-    cudaMemcpy(d_triMaterial, triMaterial.data(), triMaterial.size() * sizeof(int), cudaMemcpyHostToDevice);
-    cudaMalloc(&d_materials, h_materials.size() * sizeof(Material));
-    cudaMemcpy(d_materials, h_materials.data(), h_materials.size() * sizeof(Material), cudaMemcpyHostToDevice);
+    cudaMalloc(&d_positions, baked.positions.size() * sizeof(vec3));
+    cudaMemcpy(d_positions, baked.positions.data(), baked.positions.size() * sizeof(vec3), cudaMemcpyHostToDevice);
+    cudaMalloc(&d_indices, baked.indices.size() * sizeof(uint32_t));
+    cudaMemcpy(d_indices, baked.indices.data(), baked.indices.size() * sizeof(uint32_t), cudaMemcpyHostToDevice);
+    cudaMalloc(&d_triMaterial, baked.triMaterial.size() * sizeof(int));
+    cudaMemcpy(d_triMaterial, baked.triMaterial.data(), baked.triMaterial.size() * sizeof(int), cudaMemcpyHostToDevice);
+    cudaMalloc(&d_materials, baked.materials.size() * sizeof(Material));
+    cudaMemcpy(d_materials, baked.materials.data(), baked.materials.size() * sizeof(Material), cudaMemcpyHostToDevice);
 
     bvhNode *d_nodes = nullptr;
     int *d_order = nullptr;
