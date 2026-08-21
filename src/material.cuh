@@ -32,37 +32,42 @@ __device__ inline float schlick(float cosine, float iorRatio)
 }
 
 __device__ inline Ray scatter(const Ray &rayIn, const HitRecord &rec,
-                       color &attenuation, unsigned int &seed)
+                              const Material *materials,
+                              color &attenuation, unsigned int &seed)
 {
-    switch (rec.hitMat->type)
+    if (rec.hitMatID < 0)
+        return rayIn; // 没有材质（未命中/未设置）就不散射
+
+    const Material &m = materials[rec.hitMatID];
+    switch (m.type)
     {
     case LAMBERTIAN:
     {
         vec3 scatterDir = random_cosine_direction(rec.normal, seed);
-        attenuation = attenuation * rec.hitMat->albedo;
+        attenuation = attenuation * m.albedo;
         return Ray(rec.point + rec.normal * 0.001f, scatterDir, rayIn.mediumIor);
     }
     case METAL:
     {
         vec3 reflected = reflect(unit_vec(rayIn.dir), rec.normal);
-        vec3 scatterDir = reflected + rec.hitMat->fuzz * random_unit_vector(seed);
-        attenuation = attenuation * rec.hitMat->albedo;
+        vec3 scatterDir = reflected + m.fuzz * random_unit_vector(seed);
+        attenuation = attenuation * m.albedo;
         return Ray(rec.point + rec.normal * 0.001f, scatterDir, rayIn.mediumIor);
     }
     case DIELECTRICS:
     {
         vec3 dirIn = unit_vec(rayIn.dir);
         float cosTheta = dot(dirIn, rec.normal);
-        float ratio = (cosTheta < 0.0f) ? (rayIn.mediumIor / rec.hitMat->ior)
-                                        : (rec.hitMat->ior / rayIn.mediumIor);
+        float ratio = (cosTheta < 0.0f) ? (rayIn.mediumIor / m.ior)
+                                        : (m.ior / rayIn.mediumIor);
         // Schlick：按反射率概率选择反射或折射，让玻璃表面有真实反光
         vec3 scatterDir = (random_float(seed) < schlick(fabsf(cosTheta), ratio))
                               ? reflect(dirIn, rec.normal)
-                              : refract(dirIn, rec.normal, rayIn.mediumIor, rec.hitMat->ior);
+                              : refract(dirIn, rec.normal, rayIn.mediumIor, m.ior);
         // 沿散射方向偏移起点，避免下一跳立刻再次命中球面；
         // 散射方向指向球内（进入或全反射）→ 介质为玻璃，否则回到空气
-        float newIor = (dot(scatterDir, rec.normal) < 0.0f) ? rec.hitMat->ior : 1.0f;
-        attenuation = attenuation * rec.hitMat->albedo;
+        float newIor = (dot(scatterDir, rec.normal) < 0.0f) ? m.ior : 1.0f;
+        attenuation = attenuation * m.albedo;
         return Ray(rec.point + scatterDir * 0.001f, scatterDir, newIor);
     }
     default:

@@ -4,15 +4,17 @@
 #include "vec3.cuh"
 #include "bvh.h"
 #include "aabb.cuh"
-#include "triangle.cuh"
-#include "sphere.cuh"
+#include "tri_intersect.cuh"
+#include "material.cuh"
 
 struct bvhDeviceData
 {
     bvhNode *nodes;
     int *orderPrims;
-    Triangle *triangle;
-    Sphere *spheres;
+    const vec3 *positions;
+    const uint32_t *indices;
+    const int *triMaterial;
+    const Material *materials;
 };
 
 __device__ bool intersectBVH(const Ray &r, const bvhDeviceData &bvh, HitRecord &rec)
@@ -36,13 +38,14 @@ __device__ bool intersectBVH(const Ray &r, const bvhDeviceData &bvh, HitRecord &
         {
             for (int i = node.startPrim; i < node.startPrim + node.countPrim; i++)
             {
-                int idx = bvh.orderPrims[i];
+                int t = bvh.orderPrims[i];
                 HitRecord tmp{};
-                bool hit = (idx >= 0)
-                               ? bvh.triangle[idx].hit(r, 0.001f, tMax, tmp)
-                               : bvh.spheres[-1 - idx].hit(r, 0.001f, tMax, tmp);
-                if (hit)
+                if (hitTriangle(bvh.positions,
+                                bvh.indices[t * 3 + 0], bvh.indices[t * 3 + 1], bvh.indices[t * 3 + 2],
+                                r, 0.001f, tMax, tmp))
+
                 {
+                    tmp.hitMatID = bvh.triMaterial[t]; // 命中时把材质编号写进 rec
                     rec = tmp;
                     tMax = tmp.t;
                     hitAny = true;
@@ -56,6 +59,6 @@ __device__ bool intersectBVH(const Ray &r, const bvhDeviceData &bvh, HitRecord &
         }
     }
     return hitAny;
-}
+};
 
 #endif

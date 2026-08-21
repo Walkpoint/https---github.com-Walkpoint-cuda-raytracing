@@ -109,17 +109,4 @@ struct aabb
     }
 };
 
-__host__ inline aabb getTriangleBound(const Triangle &tri)
-{
-    vec3 boxMin, boxMax;
-    boxMin.x = fminf(tri.v0.x, fminf(tri.v1.x, tri.v2.x));
-    boxMin.y = fminf(tri.v0.y, fminf(tri.v1.y, tri.v2.y));
-    boxMin.z = fminf(tri.v0.z, fminf(tri.v1.z, tri.v2.z));
-    boxMax.x = fmaxf(tri.v0.x, fmaxf(tri.v1.x, tri.v2.x));
-    boxMax.y = fmaxf(tri.v0.y, fmaxf(tri.v1.y, tri.v2.y));
-    boxMax.z = fmaxf(tri.v0.z, fmaxf(tri.v1.z, tri.v2.z));
-
-    return aabb(boxMin, boxMax);
-}
-
 #endif

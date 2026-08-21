@@ -7,38 +7,30 @@
 
 namespace
 {
-    constexpr int MAX_PRIMS = 4; 
+    constexpr int MAX_PRIMS = 4;
     constexpr int MAX_DEPTH = 24;
 }
 
-bvhTree::bvhTree(const std::vector<Triangle> &triangles, const std::vector<Sphere> &spheres)
+bvhTree::bvhTree(const std::vector<vec3> &positions,
+                 const std::vector<uint32_t> &indices)
 {
-    prims.reserve(triangles.size() + spheres.size());
-    // 三角形：index = 自身下标（>= 0）
-    for (int i = 0; i < static_cast<int>(triangles.size()); i++)
+    size_t numTris = indices.size() / 3;
+    prims.reserve(numTris);
+
+    for (size_t t = 0; t < numTris; t++)
     {
-        const Triangle &tri = triangles[i];
-        aabb bound = getTriangleBound(tri);
-        vec3 centroid = (tri.v0 + tri.v1 + tri.v2) / 3.0f;
-        prims.push_back({bound, centroid, i});
-    }
-    // 球体：index 编码为 -1 - i（< 0），遍历端据此区分图元类型
-    for (int i = 0; i < static_cast<int>(spheres.size()); i++)
-    {
-        const Sphere &s = spheres[i];
-        vec3 r(s.radius, s.radius, s.radius);
-        prims.push_back({aabb(s.center - r, s.center + r), s.center, -1 - i});
+        vec3 v0 = positions[indices[t * 3 + 0]];
+        vec3 v1 = positions[indices[t * 3 + 1]];
+        vec3 v2 = positions[indices[t * 3 + 2]];
+        aabb bound = merge(aabb(v0, v0), merge(aabb(v1, v1), aabb(v2, v2)));
+        prims.push_back({bound, (v0 + v1 + v2) / 3.0f, (int)t});
     }
 }
 
-bvhTree bvhTree::build(const std::vector<Triangle> &triangles,
-                       const std::vector<Sphere> &spheres)
+bvhTree bvhTree::build(const std::vector<vec3> &positions,
+                       const std::vector<uint32_t> &indices)
 {
-    // 空输入直接返回空树：不建任何节点，遍历端用 tree.empty() 短路
-    if (triangles.empty() && spheres.empty())
-        return bvhTree();
-
-    bvhTree t(triangles, spheres);
+    bvhTree t(positions, indices);
     t.orderPrims.reserve(t.prims.size());
     t.buildBVH(t.addNode(), 0, static_cast<int>(t.prims.size()), 0);
     return t;

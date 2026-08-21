@@ -2,6 +2,7 @@
 #define SCREEN_H
 
 #include <iostream>
+#include <memory>
 
 #include "shader/shader.h"
 #include "GLFW/glfw3.h"
@@ -26,12 +27,21 @@ enum Camera_Movement
 
 class Screen
 {
+public:
+    // GL 句柄 / CUDA 资源是独占资源：禁止拷贝和移动，防止双重释放
+    Screen(const Screen &) = delete;
+    Screen &operator=(const Screen &) = delete;
+    Screen(Screen &&) = delete;
+    Screen &operator=(Screen &&) = delete;
+
 private:
-    GLFWwindow *window;
-    Shader *openglShader;
-    GLuint s_vao = 0, s_vbo = 0;
-    GLuint tex;
-    cudaGraphicsResource *cudaTex = nullptr;
+    // 独占所有权：window 由本类创建并负责 glfwDestroyWindow
+    GLFWwindow *window = nullptr;
+    // 着色器由智能指针持有，随 Screen 析构自动释放（避免裸 new/delete）
+    std::unique_ptr<Shader> openglShader;
+    GLuint s_vao = 0, s_vbo = 0; // 全屏三角形 VAO/VBO
+    GLuint tex = 0;              // 显示纹理
+    cudaGraphicsResource *cudaTex = nullptr; // CUDA-GL 互操作资源（本类销毁）
 
     // 鼠标视角拖动：记录上一帧光标位置，用于计算位移增量
     double lastMouseX = 0.0, lastMouseY = 0.0;
@@ -40,38 +50,45 @@ private:
 public:
     // 纹理和 CUDA 资源都由 Screen 内部创建/管理；外部只需把渲染像素数据传入 draw()
     // 注意：必须先创建窗口并绑定 GL 上下文，才能加载 GL 函数指针和编译着色器
+    // 初始化顺序（图形学要求）：
+    //   1) 创建窗口 → 2) 绑定并加载 GL 上下文 → 3) 编译着色器 → 4) 建几何 → 5) 建纹理 → 6) CUDA 互操作
+    // 着色器必须在上下文就绪后编译，因此放构造函数体内（不能放成员初始化列表）
     Screen(const char *vertexPath, const char *fragmentPath, int width, int height)
     {
+        // 1) 窗口
         window = glfwCreateWindow(width, height, "RTWC Preview", NULL, NULL);
+        if (!window)
+        {
+            std::cerr << "[Screen] failed to create GLFW window" << std::endl;
+            return;
+        }
 
+        // 2) GL 上下文 + 函数指针
         glfwMakeContextCurrent(window);
-        gladLoadGL(); // 上下文就绪后再加载 GL 函数指针
-        openglShader = new Shader(vertexPath, fragmentPath);
+        gladLoadGL();
 
-        float verts[] = {
-            -1.f,
-            -1.f,
-            1.f,
-            -1.f,
-            -1.f,
-            1.f,
-            1.f,
-            -1.f,
-            1.f,
-            1.f,
-            -1.f,
-            1.f,
+        // 3) 着色器
+        openglShader = std::make_unique<Shader>(vertexPath, fragmentPath);
+
+        // 4) 全屏三角形（覆盖整个 NDC，两个三角形拼成一个矩形）
+        static const float kFullscreenQuad[] = {
+            -1.f, -1.f,
+             1.f, -1.f,
+            -1.f,  1.f,
+             1.f, -1.f,
+             1.f,  1.f,
+            -1.f,  1.f,
         };
         glGenVertexArrays(1, &s_vao);
         glGenBuffers(1, &s_vbo);
         glBindVertexArray(s_vao);
         glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(kFullscreenQuad), kFullscreenQuad, GL_STATIC_DRAW);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)0);
         glEnableVertexAttribArray(0);
         glBindVertexArray(0);
 
-        // 显示纹理（RGBA8）
+        // 5) 显示纹理（RGBA8，每帧由 CUDA 更新）
         glGenTextures(1, &tex);
         glBindTexture(GL_TEXTURE_2D, tex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -81,9 +98,12 @@ public:
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0,
                      GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 
-        // 注册 CUDA 图形资源：&cudaTex 是 cudaGraphicsResource**
+        // 6) CUDA-GL 互操作：CUDA 写、GL 显示同一张纹理
         cudaGraphicsGLRegisterImage(&cudaTex, tex, GL_TEXTURE_2D,
                                     cudaGraphicsRegisterFlagsWriteDiscard);
+
+        // 垂直同步：swap 等待刷新，避免空转
+        glfwSwapInterval(1);
     }
 
     void draw(const uchar4 *d_rgba, int width, int height)
@@ -167,12 +187,17 @@ public:
 
     ~Screen()
     {
-        cudaGraphicsUnregisterResource(cudaTex);
-        glDeleteTextures(1, &tex);
-        glDeleteVertexArrays(1, &s_vao);
-        glDeleteBuffers(1, &s_vbo);
-        delete openglShader;
-        glfwDestroyWindow(window);
+        if (cudaTex)
+            cudaGraphicsUnregisterResource(cudaTex);
+        if (tex)
+            glDeleteTextures(1, &tex);
+        if (s_vao)
+            glDeleteVertexArrays(1, &s_vao);
+        if (s_vbo)
+            glDeleteBuffers(1, &s_vbo);
+        // openglShader 由 unique_ptr 自动释放
+        if (window)
+            glfwDestroyWindow(window);
     }
 };
 

@@ -3,9 +3,7 @@
 
 #include <vector>
 #include "vec3.cuh"
-#include "triangle.cuh" // 先于 aabb.cuh：aabb.cuh 的 getTriangleBound 依赖 Triangle 类型
 #include "aabb.cuh"
-#include "sphere.cuh"
 
 struct primInfo
 {
@@ -35,8 +33,8 @@ inline aabb merge(aabb boxA, aabb boxB)
 class bvhTree
 {
 public:
-    static bvhTree build(const std::vector<Triangle> &triangles,
-                         const std::vector<Sphere> &spheres);
+    static bvhTree build(const std::vector<vec3> &positions,
+                         const std::vector<uint32_t> &indices);
 
     bvhTree() = default;
     bvhTree(bvhTree &&) = default;
@@ -50,8 +48,8 @@ public:
     const std::vector<int> &getOrderPrims() const { return orderPrims; }
 
 private:
-    explicit bvhTree(const std::vector<Triangle> &triangles,
-                     const std::vector<Sphere> &spheres);
+    explicit bvhTree(const std::vector<vec3> &positions,
+                     const std::vector<uint32_t> &indices);
 
     int addNode();
     void buildBVH(int k, int start, int end, int depth);
