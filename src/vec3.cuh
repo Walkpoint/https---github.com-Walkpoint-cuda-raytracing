@@ -58,6 +58,80 @@ struct vec3
     {
         return {e[0] / v, e[1] / v, e[2] / v};
     }
+
+    __host__ __device__ vec3 &operator+=(const vec3 &v)
+    {
+        e[0] += v.e[0];
+        e[1] += v.e[1];
+        e[2] += v.e[2];
+        return *this;
+    }
+
+    __host__ __device__ vec3 &operator+=(float v)
+    {
+        e[0] += v;
+        e[1] += v;
+        e[2] += v;
+        return *this;
+    }
+
+    __host__ __device__ vec3 &operator-=(const vec3 &v)
+    {
+        e[0] -= v.e[0];
+        e[1] -= v.e[1];
+        e[2] -= v.e[2];
+        return *this;
+    }
+
+    __host__ __device__ vec3 &operator-=(float v)
+    {
+        e[0] -= v;
+        e[1] -= v;
+        e[2] -= v;
+        return *this;
+    }
+
+    __host__ __device__ vec3 &operator*=(const vec3 &v)
+    {
+        e[0] *= v.e[0];
+        e[1] *= v.e[1];
+        e[2] *= v.e[2];
+        return *this;
+    }
+
+    __host__ __device__ vec3 &operator*=(float t)
+    {
+        e[0] *= t;
+        e[1] *= t;
+        e[2] *= t;
+        return *this;
+    }
+
+    __host__ __device__ vec3 &operator/=(const vec3 &v)
+    {
+        e[0] /= v.e[0];
+        e[1] /= v.e[1];
+        e[2] /= v.e[2];
+        return *this;
+    }
+
+    __host__ __device__ vec3 &operator/=(float v)
+    {
+        e[0] /= v;
+        e[1] /= v;
+        e[2] /= v;
+        return *this;
+    }
+
+    __host__ __device__ bool operator==(const vec3 &v) const
+    {
+        return e[0] == v.e[0] && e[1] == v.e[1] && e[2] == v.e[2];
+    }
+
+    __host__ __device__ bool operator!=(const vec3 &v) const
+    {
+        return !(*this == v);
+    }
 };
 
 __host__ __device__ inline vec3 operator*(float t, const vec3 &v)
@@ -92,9 +166,14 @@ __host__ __device__ inline vec3 cross(const vec3 &a, const vec3 &b)
             a.e[0] * b.e[1] - a.e[1] * b.e[0]};
 }
 
+__host__ __device__ inline float length_squared(const vec3 &v)
+{
+    return dot(v, v);
+}
+
 __host__ __device__ inline float length(const vec3 v)
 {
-    return std::sqrt(v.e[0] * v.e[0] + v.e[1] * v.e[1] + v.e[2] * v.e[2]);
+    return std::sqrt(length_squared(v));
 }
 
 __host__ __device__ inline vec3 reflect(const vec3 &v, const vec3 &n)
