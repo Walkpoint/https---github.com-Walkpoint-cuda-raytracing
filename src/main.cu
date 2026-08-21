@@ -1,5 +1,6 @@
 #include <iostream>
 #include <fstream>
+#include <cstdio>
 #include <cmath>
 #include <vector>
 #include <random>
@@ -19,75 +20,111 @@
 #include <assimp/scene.h>
 #include <assimp/postprocess.h>
 
-const int width = 3840, height = 2160;
+#define GLFW_INCLUDE_NONE // 阻止 GLFW 引入 gl.h
+#include <GLFW/glfw3.h>
+#include "glad/glad.h"
+#include <cuda_gl_interop.h>
+
+#include "shader/shader.h"
+#include "screen.h"
+#include "freecamera.h"
+
+const int width = 1920, height = 1080;
 
 vec3 *d_image;
-vec3 *h_image;
+uchar4 *h_rgba;
 
 size_t pitch;
 
-void write_file(std::ofstream &outfile, vec3 *image, int w, int h, Camera cam)
+void save_ppm(const char *path, const uchar4 *rgba, int w, int h)
 {
-    outfile << "P3\n"
-            << w << ' ' << h << "\n255\n";
-    for (int i = 0; i < h; i++)
+    std::vector<unsigned char> rgb(size_t(w) * h * 3);
+    for (int i = 0; i < w * h; i++)
     {
-        for (int j = 0; j < w; j++)
-        {
-            vec3 c = image[j + i * w];
-            outfile << int(255.99f * sqrtf(c.x)) << ' '
-                    << int(255.99f * sqrtf(c.y)) << ' '
-                    << int(255.99f * sqrtf(c.z)) << '\n';
-        }
+        rgb[i * 3 + 0] = rgba[i].x;
+        rgb[i * 3 + 1] = rgba[i].y;
+        rgb[i * 3 + 2] = rgba[i].z;
     }
 
-    std::cout << "Done.     \n";
+    std::ofstream out(path, std::ios::binary);
+    if (!out)
+    {
+        std::cerr << "Failed to open " << path << '\n';
+        return;
+    }
+    out << "P6\n"
+        << w << ' ' << h << "\n255\n";
+    out.write(reinterpret_cast<const char *>(rgb.data()), rgb.size());
+    out.close();
+    std::cout << "Saved " << path << '\n';
 }
 
-__global__ void render(vec3 *image, size_t pitch, Camera cam, bvhDeviceData bhv)
+// 线性 HDR -> sRGB（标准 sRGB 传输函数，比 sqrt 更有层次）
+__device__ inline float srgb_encode(float x)
+{
+    x = fminf(fmaxf(x, 0.0f), 1.0f);
+    return (x <= 0.0031308f) ? 12.92f * x
+                             : 1.055f * powf(x, 1.0f / 2.4f) - 0.055f;
+}
+
+__global__ void toRGBA(const vec3 *image, int w, int h, unsigned int spp, uchar4 *out)
 {
     int x = blockDim.x * blockIdx.x + threadIdx.x;
     int y = blockDim.y * blockIdx.y + threadIdx.y;
-
-    if (x >= cam.paintWidth || y >= cam.paintHeight)
+    if (x >= w || y >= h)
         return;
 
-    unsigned int seed = y * cam.paintWidth + x;
+    vec3 c = image[y * w + x] / float(spp); // 累积平均
+    out[y * w + x] = make_uchar4(
+        (unsigned char)(255.99f * srgb_encode(c.x)),
+        (unsigned char)(255.99f * srgb_encode(c.y)),
+        (unsigned char)(255.99f * srgb_encode(c.z)),
+        255);
+}
 
-    color pixel = {0, 0, 0};
-    for (int s = 0; s < cam.samples; s++)
+__device__ vec3 trace(Ray r, Camera cam, bvhDeviceData bhv, unsigned int seed)
+{
+    color attenuation{1, 1, 1};
+    color pixel{0, 0, 0};
+
+    for (int i = 0; i < cam.maxDepth; i++)
     {
-        float u = float(x) + random_float(seed);
-        float v = float(y) + random_float(seed);
+        HitRecord closestRec;
+        closestRec.t = 1e30f;
+        bool hitAny = intersectBVH(r, bhv, closestRec);
 
-        Ray r = cam.getRay(float(u), float(v));
-
-        color attenuation = {1, 1, 1};
-        for (int i = 0; i < cam.maxDepth; i++)
+        if (!hitAny)
         {
-            HitRecord closestRec;
-            closestRec.t = 1e30f;
-            bool hitAny = intersectBVH(r, bhv, closestRec);
-            if (hitAny)
-            {
-                if (closestRec.hitMat->type == EMISSIVE)
-                {
-                    // 命中发光体：累加自发光，终止该路径
-                    pixel = pixel + attenuation * closestRec.hitMat->albedo;
-                    break;
-                }
-                r = scatter(r, closestRec, attenuation, seed);
-            }
-            else
-            {
-                float t = 0.5f * (r.dir.y + 1.0f);
-                pixel = pixel + attenuation * ((1.0f - t) * color{1.0f, 1.0f, 1.0f} + t * color{0.5f, 0.7f, 1.0f});
-                break;
-            }
+            float t = 0.5f * (r.dir.y + 1.0f);
+            pixel = pixel + attenuation * ((1.0f - t) * color{1.0f, 1.0f, 1.0f} + t * color{0.5f, 0.7f, 1.0f});
+            break;
         }
+
+        if (closestRec.hitMat->type == EMISSIVE)
+        {
+            pixel = pixel + attenuation * closestRec.hitMat->albedo;
+            break;
+        }
+
+        r = scatter(r, closestRec, attenuation, seed);
     }
-    vec3 *row = (vec3 *)((char *)image + y * pitch);
-    row[x] = pixel / cam.samples;
+    return pixel;
+}
+
+__global__ void render(vec3 *image, int w, int h, Camera cam, bvhDeviceData bhv, unsigned int spp)
+{
+    int x = blockDim.x * blockIdx.x + threadIdx.x;
+    int y = blockDim.y * blockIdx.y + threadIdx.y;
+    if (x >= w || y >= h)
+        return;
+
+    unsigned int seed = y * w + x + spp * 15485863u; // 每帧换种子，避免固定噪声
+    float u = float(x) + random_float(seed);
+    float v = float(y) + random_float(seed);
+    Ray r = cam.getRay(u, v);
+
+    vec3 c = trace(r, cam, bhv, seed);
+    image[y * w + x] = image[y * w + x] + c;
 }
 
 // 主机端随机数（固定种子，可复现）
@@ -96,42 +133,6 @@ std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
 
 float random_float_host() { return dist01(rng); }
 float random_float_host(float lo, float hi) { return lo + (hi - lo) * dist01(rng); }
-
-// 绕 y 轴旋转
-point3 rotate_y(const point3 &p, float cosA, float sinA)
-{
-    return {p.x * cosA + p.z * sinA, p.y, -p.x * sinA + p.z * cosA};
-}
-
-void add_cube(std::vector<Triangle> &tris, const point3 &center, float half, float yaw, const Material &mat)
-{
-    float cs = cosf(yaw), sn = sinf(yaw);
-    auto corner = [&](float x, float y, float z)
-    {
-        return center + rotate_y(point3{x, y, z}, cs, sn);
-    };
-    point3 p0 = corner(-half, -half, -half);
-    point3 p1 = corner(half, -half, -half);
-    point3 p2 = corner(half, half, -half);
-    point3 p3 = corner(-half, half, -half);
-    point3 p4 = corner(-half, -half, half);
-    point3 p5 = corner(half, -half, half);
-    point3 p6 = corner(half, half, half);
-    point3 p7 = corner(-half, half, half);
-
-    tris.push_back(Triangle(p1, p2, p6, mat));
-    tris.push_back(Triangle(p1, p6, p5, mat)); // +x 面
-    tris.push_back(Triangle(p0, p4, p7, mat));
-    tris.push_back(Triangle(p0, p7, p3, mat)); // -x 面
-    tris.push_back(Triangle(p3, p7, p6, mat));
-    tris.push_back(Triangle(p3, p6, p2, mat)); // +y 面
-    tris.push_back(Triangle(p0, p1, p5, mat));
-    tris.push_back(Triangle(p0, p5, p4, mat)); // -y 面
-    tris.push_back(Triangle(p4, p5, p6, mat));
-    tris.push_back(Triangle(p4, p6, p7, mat)); // +z 面
-    tris.push_back(Triangle(p1, p0, p3, mat));
-    tris.push_back(Triangle(p1, p3, p2, mat)); // -z 面
-}
 
 // 用 assimp 加载模型 → 三角形列表（整个模型统一材质，可缩放/平移）
 std::vector<Triangle> loadMesh(const char *path, const Material &mat,
@@ -170,18 +171,24 @@ std::vector<Triangle> loadMesh(const char *path, const Material &mat,
     return tris;
 }
 
+// 相机朝向（yaw: 左右旋转, pitch: 上下俯仰）
+static vec3 forwardDir(float yaw, float pitch)
+{
+    return {cosf(pitch) * sinf(yaw), sinf(pitch), -cosf(pitch) * cosf(yaw)};
+}
+
 int main()
 {
-    std::ofstream ppm("image.ppm");
+    glfwInit();
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
 
-    // 相机：康奈尔盒，从正面看向盒内
-    Camera cam(
-        point3{0.0f, 1.1f, 3.5f},
-        point3{0.0f, 0.9f, 0.0f} - point3{0.0f, 1.1f, 3.5f},
-        vec3{0.0f, 1.0f, 0.0f},
-        50.0f, 1.0f,
-        width, height);
-    cam.samples = 500; // 预览用 50，最终渲染可调高到 500
+    float yaw = 0.0f;
+    float pitch = -0.057f;
+    Camera cam({0.0f, 1.1f, 3.5f}, forwardDir(yaw, pitch),
+               vec3{0.0f, 1.0f, 0.0f},
+               50.0f, 1.0f,
+               width, height);
+    cam.samples = 500; // 预览用，最终渲染可调高到 500
     cam.maxDepth = 50;
 
     std::vector<Sphere> h_spheres;
@@ -252,23 +259,54 @@ int main()
 
     std::cout << "spheres: " << sphereCount << ", triangles: " << triangleCount << '\n';
 
-    cudaMallocPitch(&d_image, &pitch, width * sizeof(vec3), height);
+    // 渐进式累积缓冲（线性 float）+ 显示用 RGBA 缓冲
+    cudaMalloc(&d_image, width * height * sizeof(vec3));
+    cudaMemset(d_image, 0, width * height * sizeof(vec3));
+    uchar4 *d_rgba;
+    cudaMalloc(&d_rgba, width * height * sizeof(uchar4));
+
+    // 供 Ctrl+S 导出当前帧使用（与屏幕同一个 uchar4 缓冲）
+    h_rgba = new uchar4[width * height];
 
     dim3 block(16, 16);
     dim3 grid((width + 15) / 16, (height + 15) / 16);
-    render<<<grid, block>>>(d_image, pitch, cam, bhvTree);
-    cudaDeviceSynchronize();
 
-    h_image = new vec3[width * height];
-    cudaMemcpy2D(h_image, width * sizeof(vec3),
-                 d_image, pitch,
-                 width * sizeof(vec3), height,
-                 cudaMemcpyDeviceToHost);
+    Screen screen("shaders/vertex.vs", "shaders/frag.fs", width, height);
 
-    write_file(ppm, h_image, width, height, cam);
+    unsigned int spp = 0;
+
+    freeCamera view(cam, screen);
+
+    bool wasMoving = false;
+    while (!screen.close())
+    {
+        glfwPollEvents();
+
+        bool moving = view.processKeyBoardInput();
+        bool rotating = view.processMouseMovement(); // 左键拖动旋转视角
+
+        // 相机在移动/转动，或“刚刚停下”的那一帧：清空累积缓冲，防止拖影
+        if (moving || rotating || wasMoving)
+        {
+            cudaMemset(d_image, 0, width * height * sizeof(vec3));
+            spp = 0;
+        }
+        wasMoving = moving || rotating;
+
+        render<<<grid, block>>>(d_image, width, height, view.camera, bhvTree, spp);
+        spp++;
+
+        toRGBA<<<grid, block>>>(d_image, width, height, spp, d_rgba);
+
+        screen.draw(d_rgba, width, height);
+    }
 
     cudaFree(d_image);
+    cudaFree(d_rgba);
     cudaFree(d_spheres);
     cudaFree(d_tris);
-    delete[] h_image;
+    delete[] h_rgba;
+
+    glfwTerminate();
+    return 0;
 }
