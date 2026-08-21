@@ -92,6 +92,13 @@ struct mat4
         return c;
     }
 
+    // 便捷访问：m(col, row)，列/行 0..3（同 GLM 手感）
+    __host__ __device__ float &operator()(int col, int row) { return m[col * 4 + row]; }
+    __host__ __device__ float const &operator()(int col, int row) const { return m[col * 4 + row]; }
+
+    // 便捷：M * v 等价 transformPoint(v)
+    __host__ __device__ vec3 operator*(const vec3 &v) const { return transformPoint(v); }
+
     // 变换点（w=1，带平移）
     __host__ __device__ vec3 transformPoint(const vec3 &v) const
     {

@@ -33,6 +33,8 @@ add_executable(RTWC
     src/scene.h
     src/bake.h
     src/bake.cpp
+    src/gltf_loader.h
+    src/gltf_loader.cpp
 )
 
 target_link_libraries(RTWC PRIVATE assimp::assimp glfw OpenGL::GL CUDA::cudart)

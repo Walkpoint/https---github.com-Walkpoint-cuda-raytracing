@@ -12,12 +12,9 @@
 #include "material.cuh"
 #include "scene.h"
 #include "bake.h"
+#include "gltf_loader.h"
 #include "bvh.h"
 #include "bvh_gpu.cuh"
-
-#include <assimp/Importer.hpp>
-#include <assimp/scene.h>
-#include <assimp/postprocess.h>
 
 #define GLFW_INCLUDE_NONE // 阻止 GLFW 引入 gl.h
 #include <GLFW/glfw3.h>
@@ -133,45 +130,6 @@ std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
 float random_float_host() { return dist01(rng); }
 float random_float_host(float lo, float hi) { return lo + (hi - lo) * dist01(rng); }
 
-// 用 assimp 加载模型 → 局部空间 mesh（变换交给节点），整个模型一个材质组
-static bool loadMesh(const char *path, int matId, mesh &out)
-{
-    Assimp::Importer importer;
-    const aiScene *s = importer.ReadFile(path,
-                                         aiProcess_Triangulate | aiProcess_JoinIdenticalVertices | aiProcess_GenNormals);
-
-    if (!s || !s->mRootNode || (s->mFlags & AI_SCENE_FLAGS_INCOMPLETE))
-    {
-        std::cerr << "Assimp error: " << importer.GetErrorString() << std::endl;
-        return false;
-    }
-
-    size_t triCount = 0;
-    for (unsigned int m = 0; m < s->mNumMeshes; m++)
-    {
-        const aiMesh *am = s->mMeshes[m];
-        uint32_t base = static_cast<uint32_t>(out.positions.size());
-        for (unsigned int v = 0; v < am->mNumVertices; v++)
-        {
-            const aiVector3D &p = am->mVertices[v];
-            out.positions.push_back(point3(p.x, p.y, p.z));
-        }
-        for (unsigned int f = 0; f < am->mNumFaces; f++)
-        {
-            const aiFace &face = am->mFaces[f];
-            if (face.mNumIndices != 3)
-                continue;
-            out.indices.push_back(base + face.mIndices[0]);
-            out.indices.push_back(base + face.mIndices[1]);
-            out.indices.push_back(base + face.mIndices[2]);
-            triCount++;
-        }
-    }
-    // 整个模型一个材质组
-    out.primitives.push_back({0, static_cast<uint32_t>(out.indices.size()), matId});
-    return triCount > 0;
-}
-
 int main()
 {
     glfwInit();
@@ -199,7 +157,6 @@ int main()
     const int matRed    = addMat(Material{LAMBERTIAN, {0.63f, 0.065f, 0.05f}});
     const int matGreen  = addMat(Material{LAMBERTIAN, {0.14f, 0.45f, 0.09f}});
     const int matLight  = addMat(Material{EMISSIVE, color{1.0f, 0.95f, 0.9f} * 12.0f});
-    const int matMonkey = addMat(Material{METAL, {0.65f, 0.65f, 0.65f}, 0.05f});
 
     // 康奈尔盒 mesh（局部空间，每三角形一个 primitive 携带材质）
     mesh box;
@@ -233,16 +190,7 @@ int main()
     boxTri({-0.4f, 1.99f, -0.5f}, {0.4f, 1.99f, 0.5f}, {0.4f, 1.99f, -0.5f}, matLight);
     boxTri({-0.4f, 1.99f, -0.5f}, {-0.4f, 1.99f, 0.5f}, {0.4f, 1.99f, 0.5f}, matLight);
 
-    // 猴头 mesh（局部空间）
-    mesh monkey;
-    if (!loadMesh("MonkeyHead.obj", matMonkey, monkey))
-    {
-        std::cerr << "Failed to load MonkeyHead.obj" << std::endl;
-        return 1;
-    }
-    std::cout << "monkey triangles: " << monkey.indices.size() / 3 << '\n';
-
-    // 节点树：根(0) → 盒节点、猴头节点
+    // 节点树：根(0) → 盒节点
     scene.nodes.push_back({}); // 根（世界）
     sceneNode boxNode;
     boxNode.parent = 0;
@@ -251,14 +199,15 @@ int main()
     scene.nodes[0].children.push_back((int32_t)scene.nodes.size());
     scene.nodes.push_back(boxNode);
 
-    sceneNode monkeyNode;
-    monkeyNode.parent = 0;
-    monkeyNode.meshID = (int32_t)scene.meshes.size();
-    monkeyNode.local.scale = {0.46f, 0.46f, 0.46f};  // 缩小到 1/10 体积
-    monkeyNode.local.position = {0.0f, 0.85f, 0.0f}; // 盒内中间偏上
-    scene.meshes.push_back(monkey);
-    scene.nodes[0].children.push_back((int32_t)scene.nodes.size());
-    scene.nodes.push_back(monkeyNode);
+    // 猴头：用统一加载器（Assimp 读 .obj/.gltf，材质从文件来）
+    // glTF 单位是米（Blender 默认 1 单位 = 1 米）；模型太大/小就调 loadModel 的 scale 参数
+    int32_t monkeyRoot = loadModel("MonkeyHead.obj", scene, 0.46f);
+    if (monkeyRoot < 0)
+    {
+        std::cerr << "Failed to load MonkeyHead.obj" << std::endl;
+        return 1;
+    }
+    scene.nodes[monkeyRoot].local.position = {0.0f, 0.85f, 0.0f}; // 盒内中间偏上
 
     // bake：场景 → 世界空间平铺数据（唯一读 Scene 的入口）
     bakeScene baked = bake(scene);
