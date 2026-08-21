@@ -1,9 +1,6 @@
 #include <iostream>
-#include <fstream>
-#include <cstdio>
 #include <cmath>
 #include <vector>
-#include <random>
 
 #include "vec3.cuh"
 #include "math_utils.h"
@@ -15,6 +12,7 @@
 #include "gltf_loader.h"
 #include "bvh.h"
 #include "bvh_gpu.cuh"
+#include "deviceBuffer.h"
 
 #define GLFW_INCLUDE_NONE // 阻止 GLFW 引入 gl.h
 #include <GLFW/glfw3.h>
@@ -26,34 +24,6 @@
 #include "freecamera.h"
 
 const int width = 1920, height = 1080;
-
-vec3 *d_image;
-uchar4 *h_rgba;
-
-size_t pitch;
-
-void save_ppm(const char *path, const uchar4 *rgba, int w, int h)
-{
-    std::vector<unsigned char> rgb(size_t(w) * h * 3);
-    for (int i = 0; i < w * h; i++)
-    {
-        rgb[i * 3 + 0] = rgba[i].x;
-        rgb[i * 3 + 1] = rgba[i].y;
-        rgb[i * 3 + 2] = rgba[i].z;
-    }
-
-    std::ofstream out(path, std::ios::binary);
-    if (!out)
-    {
-        std::cerr << "Failed to open " << path << '\n';
-        return;
-    }
-    out << "P6\n"
-        << w << ' ' << h << "\n255\n";
-    out.write(reinterpret_cast<const char *>(rgb.data()), rgb.size());
-    out.close();
-    std::cout << "Saved " << path << '\n';
-}
 
 // 线性 HDR -> sRGB（标准 sRGB 传输函数，比 sqrt 更有层次）
 __device__ inline float srgb_encode(float x)
@@ -123,13 +93,6 @@ __global__ void render(vec3 *image, int w, int h, CameraData cam, bvhDeviceData 
     image[y * w + x] = image[y * w + x] + c;
 }
 
-// 主机端随机数（固定种子，可复现）
-std::mt19937 rng(20260818);
-std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
-
-float random_float_host() { return dist01(rng); }
-float random_float_host(float lo, float hi) { return lo + (hi - lo) * dist01(rng); }
-
 int main()
 {
     glfwInit();
@@ -147,67 +110,23 @@ int main()
     // ===== 搭场景（可编辑的局部坐标系）→ bake 出世界数据 =====
     Scene scene;
 
-    // 材质表（ID 引用）
-    auto addMat = [&scene](const Material &m)
-    {
-        scene.materials.push_back(m);
-        return static_cast<int>(scene.materials.size() - 1);
-    };
-    const int matWhite  = addMat(Material{LAMBERTIAN, {0.73f, 0.73f, 0.73f}});
-    const int matRed    = addMat(Material{LAMBERTIAN, {0.63f, 0.065f, 0.05f}});
-    const int matGreen  = addMat(Material{LAMBERTIAN, {0.14f, 0.45f, 0.09f}});
-    const int matLight  = addMat(Material{EMISSIVE, color{1.0f, 0.95f, 0.9f} * 12.0f});
-
-    // 康奈尔盒 mesh（局部空间，每三角形一个 primitive 携带材质）
-    mesh box;
-    auto boxTri = [&box](const vec3 &a, const vec3 &b, const vec3 &c, int matId)
-    {
-        uint32_t base = (uint32_t)box.positions.size();
-        box.positions.push_back(a);
-        box.positions.push_back(b);
-        box.positions.push_back(c);
-        box.indices.push_back(base);
-        box.indices.push_back(base + 1);
-        box.indices.push_back(base + 2);
-        box.primitives.push_back({(uint32_t)(box.indices.size() - 3), 3, matId});
-    };
-    // 地板 (y=0)
-    boxTri({-1, 0, -1}, {1, 0, 1}, {1, 0, -1}, matWhite);
-    boxTri({-1, 0, -1}, {-1, 0, 1}, {1, 0, 1}, matWhite);
-    // 天花板 (y=2)
-    boxTri({-1, 2, -1}, {1, 2, -1}, {1, 2, 1}, matWhite);
-    boxTri({-1, 2, -1}, {1, 2, 1}, {-1, 2, 1}, matWhite);
-    // 后墙 (z=-1)
-    boxTri({-1, 0, -1}, {1, 0, -1}, {1, 2, -1}, matWhite);
-    boxTri({-1, 0, -1}, {1, 2, -1}, {-1, 2, -1}, matWhite);
-    // 左墙 (x=-1, 红)
-    boxTri({-1, 0, -1}, {-1, 2, 1}, {-1, 0, 1}, matRed);
-    boxTri({-1, 0, -1}, {-1, 2, -1}, {-1, 2, 1}, matRed);
-    // 右墙 (x=+1, 绿)
-    boxTri({1, 0, -1}, {1, 0, 1}, {1, 2, 1}, matGreen);
-    boxTri({1, 0, -1}, {1, 2, 1}, {1, 2, -1}, matGreen);
-    // 发光面板（灯光）
-    boxTri({-0.4f, 1.99f, -0.5f}, {0.4f, 1.99f, 0.5f}, {0.4f, 1.99f, -0.5f}, matLight);
-    boxTri({-0.4f, 1.99f, -0.5f}, {-0.4f, 1.99f, 0.5f}, {0.4f, 1.99f, 0.5f}, matLight);
-
     // 节点树：根(0) → 盒节点
     scene.nodes.push_back({}); // 根（世界）
     sceneNode boxNode;
     boxNode.parent = 0;
     boxNode.meshID = (int32_t)scene.meshes.size();
-    scene.meshes.push_back(box);
     scene.nodes[0].children.push_back((int32_t)scene.nodes.size());
     scene.nodes.push_back(boxNode);
 
     // 猴头：用统一加载器（Assimp 读 .obj/.gltf，材质从文件来）
     // glTF 单位是米（Blender 默认 1 单位 = 1 米）；模型太大/小就调 loadModel 的 scale 参数
-    int32_t monkeyRoot = loadModel("MonkeyHead.obj", scene, 0.46f);
-    if (monkeyRoot < 0)
+    int32_t myscene = loadModel("mymodel.glb", scene, 0.46f);
+    if (myscene < 0)
     {
-        std::cerr << "Failed to load MonkeyHead.obj" << std::endl;
+        std::cerr << "Failed to load file" << std::endl;
         return 1;
     }
-    scene.nodes[monkeyRoot].local.position = {0.0f, 0.85f, 0.0f}; // 盒内中间偏上
+    scene.nodes[myscene].local.position = {0.0f, 0.85f, 0.0f}; // 盒内中间偏上
 
     // bake：场景 → 世界空间平铺数据（唯一读 Scene 的入口）
     bakeScene baked = bake(scene);
@@ -217,39 +136,31 @@ int main()
     // BVH（新 API：顶点 + 索引）
     bvhTree bvh = bvhTree::build(baked.positions, baked.indices);
 
-    // 上传顶点/索引/材质ID/材质表
-    vec3 *d_positions = nullptr;
-    uint32_t *d_indices = nullptr;
-    int *d_triMaterial = nullptr;
-    Material *d_materials = nullptr;
-    cudaMalloc(&d_positions, baked.positions.size() * sizeof(vec3));
-    cudaMemcpy(d_positions, baked.positions.data(), baked.positions.size() * sizeof(vec3), cudaMemcpyHostToDevice);
-    cudaMalloc(&d_indices, baked.indices.size() * sizeof(uint32_t));
-    cudaMemcpy(d_indices, baked.indices.data(), baked.indices.size() * sizeof(uint32_t), cudaMemcpyHostToDevice);
-    cudaMalloc(&d_triMaterial, baked.triMaterial.size() * sizeof(int));
-    cudaMemcpy(d_triMaterial, baked.triMaterial.data(), baked.triMaterial.size() * sizeof(int), cudaMemcpyHostToDevice);
-    cudaMalloc(&d_materials, baked.materials.size() * sizeof(Material));
-    cudaMemcpy(d_materials, baked.materials.data(), baked.materials.size() * sizeof(Material), cudaMemcpyHostToDevice);
+    // 上传顶点/索引/材质ID/材质表（RAII：作用域结束自动释放，无需手动 cudaFree）
+    deviceBuffer<vec3> d_positions;
+    d_positions.upload(baked.positions);
+    deviceBuffer<uint32_t> d_indices;
+    d_indices.upload(baked.indices);
+    deviceBuffer<int> d_triMaterial;
+    d_triMaterial.upload(baked.triMaterial);
+    deviceBuffer<Material> d_materials;
+    d_materials.upload(baked.materials);
 
-    bvhNode *d_nodes = nullptr;
-    int *d_order = nullptr;
+    deviceBuffer<bvhNode> d_nodes;
+    deviceBuffer<int> d_order;
     if (!bvh.getTree().empty())
     {
-        cudaMalloc(&d_nodes, bvh.getTree().size() * sizeof(bvhNode));
-        cudaMemcpy(d_nodes, bvh.getTree().data(), bvh.getTree().size() * sizeof(bvhNode), cudaMemcpyHostToDevice);
-        cudaMalloc(&d_order, bvh.getOrderPrims().size() * sizeof(int));
-        cudaMemcpy(d_order, bvh.getOrderPrims().data(), bvh.getOrderPrims().size() * sizeof(int), cudaMemcpyHostToDevice);
+        d_nodes.upload(bvh.getTree());
+        d_order.upload(bvh.getOrderPrims());
     }
-    bvhDeviceData bhvTree = {d_nodes, d_order, d_positions, d_indices, d_triMaterial, d_materials};
+    bvhDeviceData bhvTree = {d_nodes.get(), d_order.get(),
+                             d_positions.get(), d_indices.get(),
+                             d_triMaterial.get(), d_materials.get()};
 
     // 渐进式累积缓冲（线性 float）+ 显示用 RGBA 缓冲
-    cudaMalloc(&d_image, width * height * sizeof(vec3));
-    cudaMemset(d_image, 0, width * height * sizeof(vec3));
-    uchar4 *d_rgba;
-    cudaMalloc(&d_rgba, width * height * sizeof(uchar4));
-
-    // 供 Ctrl+S 导出当前帧使用（与屏幕同一个 uchar4 缓冲）
-    h_rgba = new uchar4[width * height];
+    deviceBuffer<vec3> d_image(width * height);
+    d_image.zero();
+    deviceBuffer<uchar4> d_rgba(width * height);
 
     dim3 block(16, 16);
     dim3 grid((width + 15) / 16, (height + 15) / 16);
@@ -261,39 +172,36 @@ int main()
     freeCamera view(camP, screen);
 
     bool wasMoving = false;
+    double lastTime = glfwGetTime();
     while (!screen.close())
     {
         glfwPollEvents();
 
-        bool moving = view.processKeyBoardInput();
+        // 帧间隔 dt（秒）：移动速度不随帧率变化
+        double now = glfwGetTime();
+        float dt = float(now - lastTime);
+        lastTime = now;
+
+        bool moving = view.processKeyBoardInput(dt);
         bool rotating = view.processMouseMovement(); // 左键拖动旋转视角
 
         // 相机在移动/转动，或“刚刚停下”的那一帧：清空累积缓冲，防止拖影
         if (moving || rotating || wasMoving)
         {
-            cudaMemset(d_image, 0, width * height * sizeof(vec3));
+            d_image.zero();
             spp = 0;
         }
         wasMoving = moving || rotating;
 
-        render<<<grid, block>>>(d_image, width, height, view.data, bhvTree, spp);
+        render<<<grid, block>>>(d_image.get(), width, height, view.data, bhvTree, spp);
         spp++;
 
-        toRGBA<<<grid, block>>>(d_image, width, height, spp, d_rgba);
+        toRGBA<<<grid, block>>>(d_image.get(), width, height, spp, d_rgba.get());
 
-        screen.draw(d_rgba, width, height);
+        screen.draw(d_rgba.get(), width, height);
     }
 
-    cudaFree(d_image);
-    cudaFree(d_rgba);
-    cudaFree(d_positions);
-    cudaFree(d_indices);
-    cudaFree(d_triMaterial);
-    cudaFree(d_materials);
-    cudaFree(d_nodes);
-    cudaFree(d_order);
-    delete[] h_rgba;
-
+    // 所有设备缓冲由 deviceBuffer 析构自动释放
     glfwTerminate();
     return 0;
 }

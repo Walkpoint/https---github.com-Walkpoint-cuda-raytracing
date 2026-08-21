@@ -14,7 +14,7 @@ public:
 
     void rebuild() { data = buildCamera(params); }
 
-    bool processKeyBoardInput();
+    bool processKeyBoardInput(float dt);
     bool processMouseMovement(); // 右键拖动旋转视角；返回 true 表示视角发生了转动
 
     // 控制器绑定固定窗口：禁止拷贝

@@ -3,33 +3,33 @@
 
 #include "freecamera.h"
 
-bool freeCamera::processKeyBoardInput()
+bool freeCamera::processKeyBoardInput(float dt)
 {
     Camera_Movement dir = screen.processKeyBoard();
 
-    const float speed = 0.05f;
+    const float speed = 0.05f; // 单位/秒（乘 dt 后与帧率解耦）
     vec3 fwd = unit_vec(params.lookDir); // 前方向
     vec3 side = unit_vec(data.right);    // 右方向
 
     switch (dir)
     {
     case FORRWORD:
-        params.center = params.center + fwd * speed;
+        params.center = params.center + fwd * (speed * dt);
         break;
     case BACKWARD:
-        params.center = params.center - fwd * speed;
+        params.center = params.center - fwd * (speed * dt);
         break;
     case LEFT:
-        params.center = params.center - side * speed;
+        params.center = params.center - side * (speed * dt);
         break;
     case RIGHT:
-        params.center = params.center + side * speed;
+        params.center = params.center + side * (speed * dt);
         break;
     case UP:
-        params.center = params.center + data.up * speed;
+        params.center = params.center + data.up * (speed * dt);
         break;
     case DOWN:
-        params.center = params.center - data.up * speed;
+        params.center = params.center - data.up * (speed * dt);
         break;
     case SAVE:
     case NONE:

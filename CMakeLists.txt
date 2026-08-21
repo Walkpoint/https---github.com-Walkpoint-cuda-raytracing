@@ -35,6 +35,7 @@ add_executable(RTWC
     src/bake.cpp
     src/gltf_loader.h
     src/gltf_loader.cpp
+    src/deviceBuffer.h
 )
 
 target_link_libraries(RTWC PRIVATE assimp::assimp glfw OpenGL::GL CUDA::cudart)
