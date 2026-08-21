@@ -25,14 +25,6 @@
 
 const int width = 1920, height = 1080;
 
-// 线性 HDR -> sRGB（标准 sRGB 传输函数，比 sqrt 更有层次）
-__device__ inline float srgb_encode(float x)
-{
-    x = fminf(fmaxf(x, 0.0f), 1.0f);
-    return (x <= 0.0031308f) ? 12.92f * x
-                             : 1.055f * powf(x, 1.0f / 2.4f) - 0.055f;
-}
-
 __global__ void toRGBA(const vec3 *image, int w, int h, unsigned int spp, uchar4 *out)
 {
     int x = blockDim.x * blockIdx.x + threadIdx.x;

@@ -21,6 +21,11 @@ struct Material
     float fuzz;
     float n;
     float ior;
+    // 纹理 ID（指向 Scene::textures / 设备纹理表；-1 = 无贴图，用 albedo 纯色）
+    int albedoTex = -1; // 基础色贴图
+    int normalTex = -1; // 法线贴图
+    int roughTex  = -1; // 粗糙度贴图
+    int metalTex  = -1; // 金属度贴图
 };
 
 // Schlick 近似：入射角余弦 + 折射率比值 → 反射概率

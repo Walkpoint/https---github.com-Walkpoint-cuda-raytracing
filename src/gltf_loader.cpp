@@ -4,14 +4,100 @@
 
 #include "gltf_loader.h"
 #include "transform.h"
+#include "image.h"
 
 #include <iostream>
 #include <cmath>
+#include <string>
+#include <cstdlib>
 #include <utility>
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
 #include <assimp/postprocess.h>
 
+// 取模型文件所在目录（外部贴图是相对模型路径的）
+static std::string baseDirOf(const char *path)
+{
+    std::string p(path ? path : "");
+    size_t pos = p.find_last_of("/\\");
+    return (pos == std::string::npos) ? std::string() : p.substr(0, pos + 1);
+}
+
+// 从 aiScene 解析一张贴图：路径以 *N 开头 = 嵌入式纹理，否则为外部文件
+// 成功 → 解码成 ImageData 存入 scene.textures，返回纹理 ID；失败返回 -1
+static int addTexture(const aiScene *as, const aiString &path, const std::string &baseDir, Scene &scene)
+{
+    ImageData img;
+    if (path.C_Str()[0] == '*')
+    {
+        int idx = std::atoi(path.C_Str() + 1);
+        if (!as || idx < 0 || idx >= (int)as->mNumTextures)
+            return -1;
+        const aiTexture *tex = as->mTextures[idx];
+        if (tex->mHeight == 0)
+        {
+            // 压缩格式（PNG/JPEG...）：pcData 是原始字节，长度 = mWidth
+            img = decodeImageFromMemory((const unsigned char *)tex->pcData, tex->mWidth);
+        }
+        else
+        {
+            // 未压缩 RGBA：直接拷
+            img.width = tex->mWidth;
+            img.height = tex->mHeight;
+            img.pixels.assign((const uint8_t *)tex->pcData,
+                              (const uint8_t *)tex->pcData + size_t(tex->mWidth) * tex->mHeight * 4);
+        }
+    }
+    else
+    {
+        img = decodeImageFromFile((baseDir + path.C_Str()).c_str());
+    }
+
+    if (!img.valid())
+        return -1;
+
+    int id = (int)scene.textures.size();
+    scene.textures.push_back(std::move(img));
+    return id;
+}
+
+// aiMaterial → 我们的 Material（简化 PBR 映射；metallic 高 → METAL）
+// 贴图：基础色/法线/粗糙度/金属度 → 解码并挂上纹理 ID
+static Material aiToMaterial(const aiMaterial *mat, const aiScene *as, const std::string &baseDir, Scene &scene)
+{
+    Material m;
+    m.type = LAMBERTIAN;
+    m.albedo = {0.8f, 0.8f, 0.8f};
+    m.fuzz = 0.0f;
+    m.n = 1.0f;
+    m.ior = 1.0f;
+
+    aiColor4D base(1, 1, 1, 1);
+    if (mat->Get(AI_MATKEY_BASE_COLOR, base) == AI_SUCCESS)
+        m.albedo = {base.r, base.g, base.b};
+
+    float metallic = 0.0f, rough = 0.5f;
+    mat->Get(AI_MATKEY_METALLIC_FACTOR, metallic);
+    mat->Get(AI_MATKEY_ROUGHNESS_FACTOR, rough);
+
+    // 贴图槽：基础色 / 法线 / 粗糙度 / 金属度（只有存在才解码挂 ID）
+    aiString texPath;
+    if (mat->GetTexture(aiTextureType_BASE_COLOR, 0, &texPath) == AI_SUCCESS)
+        m.albedoTex = addTexture(as, texPath, baseDir, scene);
+    if (mat->GetTexture(aiTextureType_NORMALS, 0, &texPath) == AI_SUCCESS)
+        m.normalTex = addTexture(as, texPath, baseDir, scene);
+    if (mat->GetTexture(aiTextureType_METALNESS, 0, &texPath) == AI_SUCCESS)
+        m.metalTex = addTexture(as, texPath, baseDir, scene);
+    if (mat->GetTexture(aiTextureType_DIFFUSE_ROUGHNESS, 0, &texPath) == AI_SUCCESS)
+        m.roughTex = addTexture(as, texPath, baseDir, scene);
+
+    if (metallic > 0.3f)
+    {
+        m.type = METAL;
+        m.fuzz = rough * 0.2f; // 粗糙度 → 金属模糊
+    }
+    return m;
+}
 // assimp 4x4（行主序）→ 我们的列主序 mat4
 static mat4 aiToMat4(const aiMatrix4x4 &m)
 {
@@ -202,10 +288,11 @@ int32_t loadModel(const char *path, Scene &scene, float scale)
 
     // 材质表
     std::vector<int> matCache(as->mNumMaterials, 0);
+    std::string baseDir = baseDirOf(path);
     for (unsigned i = 0; i < as->mNumMaterials; i++)
     {
         int id = (int)scene.materials.size();
-        scene.materials.push_back(aiToMaterial(as->mMaterials[i]));
+        scene.materials.push_back(aiToMaterial(as->mMaterials[i], as, baseDir, scene));
         matCache[i] = id;
     }
 

@@ -36,6 +36,8 @@ add_executable(RTWC
     src/gltf_loader.h
     src/gltf_loader.cpp
     src/deviceBuffer.h
+    src/image.h
+    src/image.cpp
 )
 
 target_link_libraries(RTWC PRIVATE assimp::assimp glfw OpenGL::GL CUDA::cudart)

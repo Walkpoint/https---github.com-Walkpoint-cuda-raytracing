@@ -11,6 +11,7 @@
 #include "material.cuh"
 #include "transform.h"
 #include "mesh.h"
+#include "image.h"
 
 struct sceneNode
 {
@@ -25,6 +26,7 @@ struct Scene
     std::vector<sceneNode> nodes;
     std::vector<mesh> meshes;
     std::vector<Material> materials;
+    std::vector<ImageData> textures; // 解码后的贴图（RGBA8），Material::xxxTex 索引这里
 };
 
 #endif
